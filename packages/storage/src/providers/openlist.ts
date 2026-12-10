@@ -327,6 +327,26 @@ export class OpenListStorageProvider implements StorageProvider {
     if (!data) throw new Error('Invalid OpenList metadata response')
     if (typeof data.code === 'number' && data.code !== 200) {
       if (data.code === 404) return null
+      // Cloud-drive backends such as 115 or Google Drive report missing
+      // objects as code 500 "object not found" instead of 404. Treat that
+      // object-level shape as absent, but keep storage-level failures (e.g.
+      // "failed get storage: storage not found", raised when no mount
+      // matches) on the error path. rawPath echoes the requested path and
+      // may embed file names that mimic either pattern, so match only the
+      // driver-authored message prefix.
+      if (data.code === 500) {
+        const summary = String(data.message ?? '').replace(
+          /;?\s*rawPath:.*$/is,
+          '',
+        )
+        if (
+          !/failed get storage|storage not found/i.test(summary) &&
+          /(?:object|file|record) not found|no such file|not exist/i.test(
+            summary,
+          )
+        )
+          return null
+      }
       throw new Error(`OpenList metadata error: ${data.code}`)
     }
     const node = data?.data || {}
