@@ -246,10 +246,19 @@ test('editing a slug-less album claims a slug from its updated or existing title
 test('migration replaces tombstones and retains live slug history', () => {
   const oldMigrations = mkdtempSync(join(tmpdir(), 'album-slugs-0020-'))
   cpSync('./packages/database/migrations', oldMigrations, { recursive: true })
-  rmSync(join(oldMigrations, '0021_reusable_album_slugs.sql'))
   const journalPath = join(oldMigrations, 'meta/_journal.json')
   const journal = JSON.parse(readFileSync(journalPath, 'utf8'))
-  journal.entries.pop()
+  // Rebuild the world right before 0021 by dropping that migration and
+  // everything published after it, so later additions to the journal cannot
+  // silently shift which entry gets removed.
+  const cut = journal.entries.findIndex(
+    (entry: { tag: string }) => entry.tag === '0021_reusable_album_slugs',
+  )
+  assert.ok(cut > 0, 'journal must contain 0021_reusable_album_slugs')
+  for (const entry of journal.entries.slice(cut)) {
+    rmSync(join(oldMigrations, `${entry.tag}.sql`), { force: true })
+  }
+  journal.entries = journal.entries.slice(0, cut)
   writeFileSync(journalPath, JSON.stringify(journal))
   const sqlite = new Database(':memory:')
   sqlite.pragma('foreign_keys = ON')

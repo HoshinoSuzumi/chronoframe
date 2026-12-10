@@ -155,6 +155,14 @@
       "when": 1792307739436,
       "tag": "0021_reusable_album_slugs",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1796833844499,
+      "tag": "0022_rebind_local_storage_history",
+      "breakpoints": true
     }
-  ]
+  ],
+  "idx": 23
 }
