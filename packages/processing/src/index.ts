@@ -158,9 +158,19 @@ export function createPhotoProcessor(deps: {
     if (!motion?.isMotionPhoto) {
       const base = storageKey.slice(0, -path.extname(storageKey).length)
       for (const candidate of [`${base}.MOV`, `${base}.mov`])
-        if (await storage.getFileMeta(candidate)) {
-          videoKey = candidate
-          break
+        try {
+          if (await storage.getFileMeta(candidate)) {
+            videoKey = candidate
+            break
+          }
+        } catch (error) {
+          // A failed companion probe must never fail the photo task:
+          // providers disagree on how a missing object surfaces, and
+          // LivePhoto detection legitimately runs without a companion.
+          deps.logger.warn(
+            `LivePhoto companion probe failed for ${candidate}:`,
+            error,
+          )
         }
     }
     input.signal?.throwIfAborted()

@@ -111,21 +111,42 @@ test('OpenList preserves its HTTP upload, metadata, download and delete protocol
       stored = body
       res.end(JSON.stringify({ code: 200 }))
     } else if (req.url === '/api/fs/get') {
-      assert.equal(JSON.parse(body.toString()).path, '/photos/test.jpg')
-      res.end(
-        JSON.stringify(
-          stored
-            ? {
-                code: 200,
-                data: {
-                  size: stored.length,
-                  modified: '2026-01-02T00:00:00Z',
-                  raw_url: `http://127.0.0.1:${address.port}/raw`,
-                },
-              }
-            : { code: 404 },
-        ),
-      )
+      const requested = JSON.parse(body.toString()).path
+      if (requested === '/photos/missing.mov') {
+        // Cloud-drive drivers report absent objects as code 500.
+        res.end(JSON.stringify({ code: 500, message: 'object not found' }))
+      } else if (requested === '/photos/broken-mount.MOV') {
+        // Missing-mount lookups are storage-level failures, not absence,
+        // even when the embedded rawPath mimics an object-not-found shape.
+        res.end(
+          JSON.stringify({
+            code: 500,
+            message:
+              'failed get storage: storage not found; rawPath: /photos/file not found.MOV',
+          }),
+        )
+      } else if (requested === '/photos/weird-name.MOV') {
+        // Object absence whose rawPath embeds storage-level wording.
+        res.end(
+          JSON.stringify({
+            code: 500,
+            message: 'object not found; rawPath: /photos/storage not found.MOV',
+          }),
+        )
+      } else if (stored && requested === '/photos/test.jpg') {
+        res.end(
+          JSON.stringify({
+            code: 200,
+            data: {
+              size: stored.length,
+              modified: '2026-01-02T00:00:00Z',
+              raw_url: `http://127.0.0.1:${address.port}/raw`,
+            },
+          }),
+        )
+      } else {
+        res.end(JSON.stringify({ code: 404 }))
+      }
     } else if (req.url === '/api/fs/remove') {
       assert.deepEqual(JSON.parse(body.toString()), {
         dir: '/photos',
@@ -155,6 +176,12 @@ test('OpenList preserves its HTTP upload, metadata, download and delete protocol
     assert.deepEqual(await provider.get(object.key), body)
     await provider.delete(object.key)
     assert.equal(await provider.getFileMeta(object.key), null)
+    assert.equal(await provider.getFileMeta('missing.mov'), null)
+    assert.equal(await provider.getFileMeta('weird-name.MOV'), null)
+    await assert.rejects(
+      () => provider.getFileMeta('broken-mount.MOV'),
+      /OpenList metadata error: 500/,
+    )
     assert.ok(received.includes('/api/fs/remove'))
   } finally {
     server.closeAllConnections()
