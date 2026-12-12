@@ -1520,30 +1520,6 @@
           "label": "身份验证令牌",
           "description": "OpenList API 身份验证令牌"
         },
-        "uploadEndpoint": {
-          "label": "上传端点",
-          "description": "用于上传文件的 API 端点（默认：/api/fs/put）"
-        },
-        "downloadEndpoint": {
-          "label": "下载端点",
-          "description": "用于下载文件的 API 端点（可选）"
-        },
-        "listEndpoint": {
-          "label": "列表端点",
-          "description": "用于列出文件的 API 端点（可选）"
-        },
-        "deleteEndpoint": {
-          "label": "删除端点",
-          "description": "用于删除文件的 API 端点（默认：/api/fs/remove）"
-        },
-        "metaEndpoint": {
-          "label": "元数据端点",
-          "description": "用于检索文件元数据的 API 端点（默认：/api/fs/get）"
-        },
-        "pathField": {
-          "label": "路径字段名称",
-          "description": "API 请求中文件路径的参数名称（默认：path）"
-        },
         "cdnUrl": {
           "label": "CDN URL",
           "description": "用于访问图像的自定义 CDN URL"

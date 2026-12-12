@@ -1524,30 +1524,6 @@
           "label": "Authentication Token",
           "description": "OpenList API authentication token"
         },
-        "uploadEndpoint": {
-          "label": "Upload Endpoint",
-          "description": "API endpoint for uploading files (default: /api/fs/put)"
-        },
-        "downloadEndpoint": {
-          "label": "Download Endpoint",
-          "description": "API endpoint for downloading files (optional)"
-        },
-        "listEndpoint": {
-          "label": "List Endpoint",
-          "description": "API endpoint for listing files (optional)"
-        },
-        "deleteEndpoint": {
-          "label": "Delete Endpoint",
-          "description": "API endpoint for deleting files (default: /api/fs/remove)"
-        },
-        "metaEndpoint": {
-          "label": "Meta Endpoint",
-          "description": "API endpoint for retrieving file metadata (default: /api/fs/get)"
-        },
-        "pathField": {
-          "label": "Path Field Name",
-          "description": "Parameter name for file path in API requests (default: path)"
-        },
         "cdnUrl": {
           "label": "CDN URL",
           "description": "Custom CDN URL for accessing images"
