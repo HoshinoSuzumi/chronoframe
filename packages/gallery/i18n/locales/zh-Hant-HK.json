@@ -1442,30 +1442,6 @@
           "label": "身份驗證令牌",
           "description": "OpenList API 身份驗證令牌"
         },
-        "uploadEndpoint": {
-          "label": "上傳端點",
-          "description": "用於上傳檔案嘅 API 端點（預設：/api/fs/put）"
-        },
-        "downloadEndpoint": {
-          "label": "下載端點",
-          "description": "用於下載檔案嘅 API 端點（可選）"
-        },
-        "listEndpoint": {
-          "label": "列表端點",
-          "description": "用於列出檔案嘅 API 端點（可選）"
-        },
-        "deleteEndpoint": {
-          "label": "刪除端點",
-          "description": "用於刪除檔案嘅 API 端點（預設：/api/fs/remove）"
-        },
-        "metaEndpoint": {
-          "label": "中繼資料端點",
-          "description": "用於取得檔案中繼資料嘅 API 端點（預設：/api/fs/get）"
-        },
-        "pathField": {
-          "label": "路徑欄位名稱",
-          "description": "API 請求中檔案路徑嘅參數名稱（預設：path）"
-        },
         "cdnUrl": {
           "label": "CDN URL",
           "description": "用於訪問圖像嘅自訂 CDN URL"

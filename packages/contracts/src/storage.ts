@@ -25,12 +25,6 @@ export const openListStorageConfigSchema = z.object({
   baseUrl: z.string().min(1),
   rootPath: z.string().min(1),
   token: z.string().min(1),
-  uploadEndpoint: z.string().default('/api/fs/put').optional(),
-  downloadEndpoint: z.string().optional(),
-  listEndpoint: z.string().optional(),
-  deleteEndpoint: z.string().default('/api/fs/remove').optional(),
-  metaEndpoint: z.string().default('/api/fs/get').optional(),
-  pathField: z.string().default('path').optional(),
   cdnUrl: z.string().optional(),
 })
 

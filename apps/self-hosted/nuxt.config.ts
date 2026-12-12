@@ -100,27 +100,11 @@ export default defineNuxtConfig({
         baseUrl: '',
         rootPath: '',
         token: '',
-        endpoints: {
-          upload: '/api/fs/put',
-          download: '',
-          list: '',
-          delete: '/api/fs/remove',
-          meta: '/api/fs/get',
-        },
-        pathField: 'path',
         cdnUrl: '',
       } as {
         baseUrl: string
         rootPath: string
         token: string
-        endpoints: {
-          upload: string
-          download: string
-          list: string
-          delete: string
-          meta: string
-        }
-        pathField: string
         cdnUrl: string
       },
     },
