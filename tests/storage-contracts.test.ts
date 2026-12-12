@@ -38,12 +38,28 @@ test('Local and OpenList retain Self-hosted configuration support', () => {
     token: 'test-token',
   })
   assert.equal(openList.provider, 'openlist')
-  if (openList.provider === 'openlist') {
-    assert.equal(openList.uploadEndpoint, '/api/fs/put')
-    assert.equal(openList.deleteEndpoint, '/api/fs/remove')
-    assert.equal(openList.metaEndpoint, '/api/fs/get')
-    assert.equal(openList.pathField, 'path')
-  }
+  // Endpoints are fixed by OpenList's API. Configs stored by older releases
+  // still carry them and must keep parsing; the extra keys are dropped.
+  assert.deepEqual(
+    storageConfigSchema.parse({
+      provider: 'openlist',
+      baseUrl: 'https://files.example.com',
+      rootPath: '/photos',
+      token: 'test-token',
+      uploadEndpoint: '/api/fs/put',
+      downloadEndpoint: '',
+      listEndpoint: '',
+      deleteEndpoint: '/api/fs/remove',
+      metaEndpoint: '/api/fs/get',
+      pathField: 'path',
+    }),
+    {
+      provider: 'openlist',
+      baseUrl: 'https://files.example.com',
+      rootPath: '/photos',
+      token: 'test-token',
+    },
+  )
   assert.equal(
     storageConfigSchema.safeParse({ provider: 'local', basePath: '' }).success,
     false,

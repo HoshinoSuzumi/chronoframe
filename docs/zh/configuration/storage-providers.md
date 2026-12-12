@@ -157,8 +157,8 @@ R2 的 S3 Endpoint 用于签名上传，不能当成公开图片域名。将可�
 3. 在 ChronoFrame 添加 OpenList 方案：服务地址填写 `https://openlist.example.com`，根路径填写 `/115pan/chronoframe` 等 OpenList 中的实际路径，再填入令牌。
 4. 先上传一张照片并检查能否打开原图。目录权限、服务网络和下载地址有效期都可能影响结果。
 
-::: details OpenList 高级接口设置
-标准服务通常保留高级接口默认值：上传 `/api/fs/put`、删除 `/api/fs/remove`、元数据 `/api/fs/get`，路径字段为 `path`。只有反向代理或服务接口有改动时才调整。可另填 CDN URL，但要确认它与真实对象路径一致。服务相关说明见 [OpenList 文档](https://doc.oplist.org/)。
+::: details CDN URL
+ChronoFrame 使用 OpenList 固定的文件接口（`/api/fs/put`、`/api/fs/remove`、`/api/fs/get`、`/api/fs/list`），无需配置端点。可选的 CDN URL 只影响照片的公开链接，需确认它指向相同的对象路径。服务相关说明见 [OpenList 文档](https://doc.oplist.org/)。
 :::
 
 ## 常见问题
