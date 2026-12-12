@@ -327,6 +327,13 @@ export class OpenListStorageProvider implements StorageProvider {
     if (!data) throw new Error('Invalid OpenList metadata response')
     if (typeof data.code === 'number' && data.code !== 200) {
       if (data.code === 404) return null
+      // OpenList can report a missing object as code 500 in a successful HTTP response.
+      if (
+        data.code === 500 &&
+        typeof data.message === 'string' &&
+        data.message.trim().toLowerCase() === 'object not found'
+      )
+        return null
       throw new Error(`OpenList metadata error: ${data.code}`)
     }
     const node = data?.data || {}

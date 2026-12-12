@@ -162,6 +162,54 @@ test('OpenList preserves its HTTP upload, metadata, download and delete protocol
   }
 })
 
+test('OpenList treats only explicit missing-object metadata as absent', async (t) => {
+  let response: Response
+  const fetchMetadata = t.mock.method(globalThis, 'fetch', async () => response)
+  const provider = new OpenListStorageProvider({
+    provider: 'openlist',
+    baseUrl: 'https://openlist.example',
+    token: 'fixture-token',
+  })
+
+  for (const body of [
+    { code: 500, message: 'object not found' },
+    { code: 500, message: ' Object Not Found ' },
+    { code: 404 },
+  ]) {
+    response = Response.json(body)
+    assert.equal(await provider.getFileMeta('missing.mov'), null)
+  }
+  response = new Response(null, { status: 404 })
+  assert.equal(await provider.getFileMeta('missing.mov'), null)
+
+  for (const message of [
+    'failed get storage: storage not found',
+    'permission denied: rawPath: /object not found',
+    'upstream unavailable',
+    undefined,
+  ]) {
+    response = Response.json({ code: 500, message })
+    await assert.rejects(
+      provider.getFileMeta('video.mov'),
+      /metadata error: 500/,
+    )
+  }
+  response = Response.json({ code: 403, message: 'object not found' })
+  await assert.rejects(provider.getFileMeta('video.mov'), /metadata error: 403/)
+  response = Response.json(
+    { code: 500, message: 'object not found' },
+    { status: 500 },
+  )
+  await assert.rejects(
+    provider.getFileMeta('video.mov'),
+    /metadata request failed: 500/,
+  )
+  fetchMetadata.mock.mockImplementationOnce(async () => {
+    throw new TypeError('network unavailable')
+  })
+  await assert.rejects(provider.getFileMeta('video.mov'), /network unavailable/)
+})
+
 test(
   'S3 SDK operations and multipart size/ETag validation survive package extraction',
   { timeout: 20000 },
