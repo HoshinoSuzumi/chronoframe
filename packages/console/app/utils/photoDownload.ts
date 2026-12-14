@@ -74,25 +74,29 @@ export function photoDownloadFiles(photo: DownloadPhoto) {
 }
 
 export function planPhotoDownloads(photos: DownloadPhoto[]) {
-  const used = new Set<string>()
-  // Leave five bytes for the longest extensions (.heic, .jpeg, .webm).
-  const buffer = new Uint8Array(255 - 5)
+  const nextIndex = new Map<string, number>()
+  // Keep a stable stem with room for a ten-digit counter and a file extension.
+  const buffer = new Uint8Array(255 - ' (4294967295).heic'.length)
   const encoder = new TextEncoder()
   return photos.flatMap((photo) => {
-    const base =
+    const sanitized =
       (photo.title || `photo-${photo.id}`)
+        .normalize()
         .replace(/[\\/:*?"<>|]|\p{Cc}/gu, '_')
         .trim()
         .replace(/[. ]+$/, '') || 'photo'
-    let title = ''
-    let index = 1
-    do {
-      const suffix = index === 1 ? '' : ` (${index})`
-      const { read } = encoder.encodeInto(base, buffer.subarray(suffix.length))
-      title = base.slice(0, read) + suffix
-      index++
-    } while (used.has(title.normalize().toLowerCase()))
-    used.add(title.normalize().toLowerCase())
+    const { read } = encoder.encodeInto(sanitized, buffer)
+    const base = sanitized.slice(0, read)
+    const key = base.toLowerCase()
+    let title = base
+    let index = nextIndex.get(key)
+    if (index !== undefined) {
+      do {
+        title = `${base} (${index++})`
+      } while (nextIndex.has(title.toLowerCase()))
+      nextIndex.set(key, index)
+    }
+    nextIndex.set(title.toLowerCase(), 2)
     return photoDownloadFiles({ ...photo, title })
   })
 }

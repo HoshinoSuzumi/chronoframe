@@ -60,6 +60,23 @@ test('archive names reserve room for duplicate counters and extensions in UTF-8'
   }
 })
 
+test('shared long prefixes use consecutive counters and skip existing names', () => {
+  const prefix = 'a'.repeat(250)
+  const photos = Array.from({ length: 1000 }, (_, index) => ({
+    ...photo,
+    title: prefix + index,
+  }))
+  const names = planPhotoDownloads(photos).map((file) =>
+    file.filename('image/jpeg'),
+  )
+  assert.equal(new Set(names).size, 1000)
+  assert.match(names[999]!, / \(1000\)\.jpg$/)
+  const existing = planPhotoDownloads(
+    ['Lake', 'Lake (2)', 'lake'].map((title) => ({ ...photo, title })),
+  )
+  assert.equal(existing[2]?.filename('image/jpeg'), 'lake (3).jpg')
+})
+
 test('an interrupted response skips only that file in the ZIP', async (t) => {
   const chunks: Buffer[] = []
   const writable = new WritableStream<Uint8Array>({
