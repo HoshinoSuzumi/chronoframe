@@ -4,7 +4,8 @@ import {
 } from '../../utils/object-storage'
 import { and as siteAnd, eq as siteEq } from 'drizzle-orm'
 import { DEFAULT_SITE } from '@chronoframe/core'
-import { serveLocalMedia } from '../../utils/local-media'
+import { heifContentType, serveLocalMedia } from '../../utils/local-media'
+import { requireAdminSession } from '../../utils/require-admin'
 import { eq } from 'drizzle-orm'
 import { Readable } from 'node:stream'
 import { assertPhotoAccess } from '../../utils/album-access'
@@ -48,8 +49,11 @@ export default eventHandler(async (event) => {
     }
     if (kind === 'source') {
       const sourceKey = photo.storageKey
-      if (!sourceKey || !/\.jxl$/i.test(sourceKey))
+      const heifType = heifContentType(sourceKey)
+      if (!sourceKey || (!heifType && !/\.jxl$/i.test(sourceKey)))
         throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
+      // HEIF sources can contain private metadata omitted from the display JPEG.
+      if (heifType) await requireAdminSession(event)
       const accessKey = sourceKey.replace(/^\/+/, '')
       await assertPhotoAccess(event, accessKey, true)
       storageProvider = await storageForReference(photo, storageProvider)
@@ -59,7 +63,7 @@ export default eventHandler(async (event) => {
       if (!source)
         throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
       setHeader(event, 'Cache-Control', 'private, no-store')
-      setHeader(event, 'Content-Type', 'image/jxl')
+      setHeader(event, 'Content-Type', heifType ?? 'image/jxl')
       return source
     }
 

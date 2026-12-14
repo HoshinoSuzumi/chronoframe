@@ -7,9 +7,18 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createApp, eventHandler, toNodeListener } from 'h3'
 import {
+  heifContentType,
   resolveLocalMediaPath,
   serveLocalMedia,
 } from '../apps/self-hosted/server/utils/local-media.ts'
+
+test('HEIF source downloads recognize existing storage keys only by suffix', () => {
+  assert.equal(heifContentType('album/IMG_9738.HEIC'), 'image/heic')
+  assert.equal(heifContentType('album/photo.heif'), 'image/heif')
+  assert.equal(heifContentType('photo.HIF'), 'image/heif')
+  assert.equal(heifContentType('album/photo.heic.jpeg'), undefined)
+  assert.equal(heifContentType(null), undefined)
+})
 
 test('Local media stays within its real storage root, including symlink targets', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'local-media-'))
