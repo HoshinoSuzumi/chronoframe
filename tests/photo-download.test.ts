@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { photoDownloadFiles } from '../packages/console/app/utils/photoDownload.ts'
+import {
+  photoDownloadFiles,
+  planPhotoDownloads,
+} from '../packages/console/app/utils/photoDownload.ts'
 
 function photoDownloadName(
   photo: Parameters<typeof photoDownloadFiles>[0],
@@ -16,6 +19,29 @@ const photo = {
   title: 'IMG 9738',
   originalUrl: '/image/__photo__/IMG_9738/original',
 }
+
+test('archives use original HEIC URLs and keep duplicate Live Photo pairs together', () => {
+  const live = {
+    ...photo,
+    title: '旅行/日落',
+    originalUrl: '/storage/IMG_9738.jpeg',
+    downloadUrl: '/image/__photo__/IMG_9738/source',
+    storageKey: 'IMG_9738.HEIC',
+    isLivePhoto: 1,
+    livePhotoVideoUrl: '/image/__photo__/IMG_9738/live',
+  }
+  const files = planPhotoDownloads([live, { ...live, id: 'duplicate' }])
+  assert.equal(files[0]?.url, live.downloadUrl)
+  assert.deepEqual(
+    files.map((file) => file.filename('application/octet-stream')),
+    [
+      '旅行_日落.heic',
+      '旅行_日落.mov',
+      '旅行_日落 (2).heic',
+      '旅行_日落 (2).mov',
+    ],
+  )
+})
 
 test('protected photo downloads use the response image type', () => {
   assert.equal(photoDownloadName(photo, 'image/jpeg'), 'IMG 9738.jpg')

@@ -72,3 +72,86 @@ export function photoDownloadFiles(photo: DownloadPhoto) {
   }
   return files
 }
+
+export function planPhotoDownloads(photos: DownloadPhoto[]) {
+  const used = new Set<string>()
+  return photos.flatMap((photo) => {
+    const base =
+      (photo.title || `photo-${photo.id}`)
+        .replace(/[\\/:*?"<>|]|\p{Cc}/gu, '_')
+        .trim()
+        .replace(/[. ]+$/, '') || 'photo'
+    let title = base
+    let index = 2
+    while (used.has(title.normalize().toLowerCase()))
+      title = `${base} (${index++})`
+    used.add(title.normalize().toLowerCase())
+    return photoDownloadFiles({ ...photo, title })
+  })
+}
+
+type DownloadFile = ReturnType<typeof photoDownloadFiles>[number]
+
+async function fetchFile(file: DownloadFile) {
+  const response = await fetch(file.url)
+  if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+  return {
+    name: file.filename(response.headers.get('content-type') ?? ''),
+    input: response,
+  }
+}
+
+function saveBlob(blob: Blob, name: string) {
+  const link = document.createElement('a')
+  const url = URL.createObjectURL(blob)
+  link.href = url
+  link.download = name
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function downloadPhotoFiles(
+  files: DownloadFile[],
+  progress: (count: number) => void,
+) {
+  if (files.length === 1) {
+    const file = await fetchFile(files[0]!)
+    saveBlob(await file.input.blob(), file.name)
+    return 1
+  }
+
+  const filename = `ChronoFrame-${new Date().toISOString().slice(0, 10)}.zip`
+  const browser: Window & {
+    showSaveFilePicker?: (options: {
+      suggestedName: string
+    }) => Promise<FileSystemFileHandle>
+  } = window
+  const handle = await browser.showSaveFilePicker?.({ suggestedName: filename })
+  const { makeZip } = await import('client-zip')
+  let completed = 0
+  async function* entries() {
+    for (const [index, file] of files.entries()) {
+      progress(index + 1)
+      let entry
+      try {
+        entry = await fetchFile(file)
+      } catch (error) {
+        console.error('Failed to fetch photo or video:', error)
+        continue
+      }
+      yield entry
+      completed++
+    }
+    if (!completed) throw new Error('No downloadable files')
+  }
+  if (handle) {
+    const writable = await handle.createWritable()
+    await makeZip(entries()).pipeTo(writable)
+  } else {
+    const archive = await new Response(makeZip(entries())).blob()
+    saveBlob(archive, filename)
+  }
+  return completed
+}
