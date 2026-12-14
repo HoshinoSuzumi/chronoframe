@@ -75,16 +75,23 @@ export function photoDownloadFiles(photo: DownloadPhoto) {
 
 export function planPhotoDownloads(photos: DownloadPhoto[]) {
   const used = new Set<string>()
+  // Leave five bytes for the longest extensions (.heic, .jpeg, .webm).
+  const buffer = new Uint8Array(255 - 5)
+  const encoder = new TextEncoder()
   return photos.flatMap((photo) => {
     const base =
       (photo.title || `photo-${photo.id}`)
         .replace(/[\\/:*?"<>|]|\p{Cc}/gu, '_')
         .trim()
         .replace(/[. ]+$/, '') || 'photo'
-    let title = base
-    let index = 2
-    while (used.has(title.normalize().toLowerCase()))
-      title = `${base} (${index++})`
+    let title = ''
+    let index = 1
+    do {
+      const suffix = index === 1 ? '' : ` (${index})`
+      const { read } = encoder.encodeInto(base, buffer.subarray(suffix.length))
+      title = base.slice(0, read) + suffix
+      index++
+    } while (used.has(title.normalize().toLowerCase()))
     used.add(title.normalize().toLowerCase())
     return photoDownloadFiles({ ...photo, title })
   })
@@ -95,10 +102,11 @@ type DownloadFile = ReturnType<typeof photoDownloadFiles>[number]
 async function fetchFile(file: DownloadFile) {
   const response = await fetch(file.url)
   if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
-  return {
-    name: file.filename(response.headers.get('content-type') ?? ''),
-    input: response,
-  }
+  // Finish reading this file before writing its ZIP header so a broken
+  // network stream can be skipped without corrupting the rest of the archive.
+  const input = await response.blob()
+  if (!input.size) throw new Error('Empty download')
+  return { name: file.filename(input.type), input }
 }
 
 function saveBlob(blob: Blob, name: string) {
@@ -118,7 +126,7 @@ export async function downloadPhotoFiles(
 ) {
   if (files.length === 1) {
     const file = await fetchFile(files[0]!)
-    saveBlob(await file.input.blob(), file.name)
+    saveBlob(file.input, file.name)
     return 1
   }
 

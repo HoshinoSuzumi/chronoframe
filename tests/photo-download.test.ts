@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  downloadPhotoFiles,
   photoDownloadFiles,
   planPhotoDownloads,
 } from '../packages/console/app/utils/photoDownload.ts'
@@ -41,6 +42,71 @@ test('archives use original HEIC URLs and keep duplicate Live Photo pairs togeth
       '旅行_日落 (2).mov',
     ],
   )
+})
+
+test('archive names reserve room for duplicate counters and extensions in UTF-8', () => {
+  const longTitle = '旅行📸'.repeat(45)
+  const files = planPhotoDownloads([
+    { ...photo, title: longTitle + 'A' },
+    { ...photo, title: longTitle + 'B' },
+    { ...photo, title: 'a'.repeat(300) },
+  ])
+  const names = files.map((file) => file.filename('image/heic'))
+  assert.equal(new Set(names).size, 3)
+  assert.match(names[1]!, / \(2\)\.heic$/)
+  for (const name of names) {
+    assert.ok(Buffer.byteLength(name) <= 255)
+    assert.equal(Buffer.from(name).toString(), name)
+  }
+})
+
+test('an interrupted response skips only that file in the ZIP', async (t) => {
+  const chunks: Buffer[] = []
+  const writable = new WritableStream<Uint8Array>({
+    write(chunk) {
+      chunks.push(Buffer.from(chunk))
+    },
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      showSaveFilePicker: async () => ({
+        createWritable: async () => writable,
+      }),
+    },
+  })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window')
+  })
+  t.mock.method(console, 'error', () => {})
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === '/broken') {
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.error(new Error('Connection interrupted'))
+          },
+        }),
+      )
+    }
+    return new Response(`source:${url}`, {
+      headers: { 'content-type': 'image/heic' },
+    })
+  })
+  const files = planPhotoDownloads(
+    ['first', 'broken', 'last'].map((title) => ({
+      ...photo,
+      title,
+      originalUrl: `/${title}`,
+    })),
+  )
+  assert.equal(await downloadPhotoFiles(files, () => {}), 2)
+  const archive = Buffer.concat(chunks)
+  assert.ok(archive.includes('first.heic'))
+  assert.ok(archive.includes('source:/first'))
+  assert.ok(archive.includes('last.heic'))
+  assert.ok(archive.includes('source:/last'))
+  assert.ok(!archive.includes('broken.heic'))
 })
 
 test('protected photo downloads use the response image type', () => {
