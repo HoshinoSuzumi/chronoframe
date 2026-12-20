@@ -222,6 +222,11 @@ test('OpenList treats only explicit missing-object metadata as absent', async (t
   for (const body of [
     { code: 500, message: 'object not found' },
     { code: 500, message: ' Object Not Found ' },
+    { code: 500, message: 'file does not exist' },
+    {
+      code: 500,
+      message: 'open /photos/missing.mov: no such file or directory',
+    },
     { code: 404 },
   ]) {
     response = Response.json(body)
@@ -238,6 +243,10 @@ test('OpenList treats only explicit missing-object metadata as absent', async (t
   for (const message of [
     'failed get storage: storage not found',
     'permission denied: rawPath: /object not found',
+    'The specified bucket does not exist',
+    'storage does not exist',
+    'mount does not exist',
+    'record not found',
     'upstream unavailable',
     undefined,
   ]) {
@@ -245,6 +254,13 @@ test('OpenList treats only explicit missing-object metadata as absent', async (t
     await assert.rejects(
       provider.getFileMeta('video.mov'),
       /OpenList metadata lookup failed for \/photos\/video\.mov \(code 500\)/,
+    )
+  }
+  for (const body of [{ code: 200 }, { code: 200, data: null }]) {
+    response = Response.json(body)
+    await assert.rejects(
+      provider.getFileMeta('video.mov'),
+      /missing metadata payload/,
     )
   }
   response = Response.json({ code: 403, message: 'object not found' })
@@ -328,14 +344,14 @@ test('OpenList reports refused and failed operations instead of success or absen
   const source = path.join(directory, 'upload.bin')
   await writeFile(source, 'fixture-image')
   let upload = openListJson({ code: 500, message: 'quota exceeded' })
+  let remove = openListJson({ code: 403, message: 'permission denied' })
   let meta: OpenListReply
   let raw: OpenListReply = { status: 503, body: 'upstream unavailable' }
   const server = await mockOpenList((request) => {
     if (request.url === '/api/fs/put') return upload
     if (request.url === '/api/fs/get') return meta
     if (request.url === '/raw') return raw
-    if (request.url === '/api/fs/remove')
-      return openListJson({ code: 403, message: 'permission denied' })
+    if (request.url === '/api/fs/remove') return remove
     return { status: 404, body: '' }
   })
   // The driver link points back at this server, on a route without the token.
@@ -377,6 +393,14 @@ test('OpenList reports refused and failed operations instead of success or absen
       () => provider.delete('a.jpg'),
       /OpenList delete failed for \/photos\/a\.jpg \(code 403\): permission denied/,
     )
+    remove = openListJson({
+      code: 500,
+      message: 'The specified bucket does not exist',
+    })
+    await assert.rejects(
+      () => provider.delete('a.jpg'),
+      /OpenList delete failed for \/photos\/a\.jpg \(code 500\): The specified bucket does not exist/,
+    )
     // A folder the token may not read is a failure, not an absent object.
     meta = openListJson({
       code: 403,
@@ -389,6 +413,34 @@ test('OpenList reports refused and failed operations instead of success or absen
     await assert.rejects(
       () => provider.get('a.jpg'),
       /OpenList metadata lookup failed/,
+    )
+    // Directories have no downloadable bytes; files missing or carrying unsafe
+    // download links must fail instead of masquerading as absent.
+    meta = openListJson({
+      code: 200,
+      data: { name: 'dir', is_dir: true, raw_url: '' },
+    })
+    assert.equal(await provider.get('dir'), null)
+    meta = openListJson({
+      code: 200,
+      data: { name: 'a.jpg', is_dir: false, raw_url: '' },
+    })
+    await assert.rejects(
+      () => provider.get('a.jpg'),
+      /missing raw_url in metadata/,
+    )
+    meta = openListJson({
+      code: 200,
+      data: { name: 'a.jpg', is_dir: false, raw_url: '/p/photos/a.jpg' },
+    })
+    await assert.rejects(() => provider.get('a.jpg'), /invalid download URL/)
+    meta = openListJson({
+      code: 200,
+      data: { name: 'a.jpg', is_dir: false, raw_url: 'data:text/plain,evil' },
+    })
+    await assert.rejects(
+      () => provider.get('a.jpg'),
+      /invalid download URL protocol/,
     )
 
     // The driver link can fail on its own, without the server credential.
@@ -418,7 +470,7 @@ test('OpenList reports refused and failed operations instead of success or absen
   }
 })
 
-test('OpenList direct-upload probes carry escaped paths and back off on unsupported drivers', async () => {
+test('OpenList direct-upload probes carry escaped paths and back off only on missing routes', async () => {
   let reply = openListJson({
     code: 200,
     data: {
@@ -447,6 +499,7 @@ test('OpenList direct-upload probes carry escaped paths and back off on unsuppor
         headers: { 'x-id': '1' },
       },
     )
+    assert.equal(server.requests[0]?.headers.overwrite, 'true')
     // Unlike the other fs routes, this handler decodes the directory itself.
     assert.deepEqual(probes(), [
       {
@@ -470,18 +523,38 @@ test('OpenList direct-upload probes carry escaped paths and back off on unsuppor
     })
     assert.equal('content_type' in probes()[1]!, false)
 
-    // Drivers without direct upload refuse every probe; ask once per window.
-    reply = openListJson({ code: 500, message: 'not implement' })
+    // Driver-level refusals must not poison later probes on the same provider.
     const cloudDrive = server.provider()
-    assert.equal(
-      await cloudDrive.prepareDirectUpload('c.jpg', 1, 'image/jpeg'),
-      null,
-    )
-    assert.equal(
+    for (const refusal of [
+      { code: 500, message: 'not implement' },
+      { code: 500, message: 'not support' },
+      { code: 200, data: null },
+      {
+        code: 200,
+        data: { upload_url: 'https://driver.example.com/u', method: 'DELETE' },
+      },
+    ]) {
+      reply = openListJson(refusal)
+      assert.equal(
+        await cloudDrive.prepareDirectUpload('c.jpg', 1, 'image/jpeg'),
+        null,
+      )
+    }
+    reply = openListJson({
+      code: 200,
+      data: { upload_url: 'https://driver.example.com/upload/recovered' },
+    })
+    assert.deepEqual(
       await cloudDrive.prepareDirectUpload('d.jpg', 1, 'image/jpeg'),
-      null,
+      {
+        mode: 'single',
+        url: 'https://driver.example.com/upload/recovered',
+        method: 'PUT',
+        headers: undefined,
+      },
     )
-    // Servers that predate the route answer with an HTTP status instead.
+    const countBeforeOlder = server.requests.length
+    // Servers that predate the route answer with an HTTP status instead and back off.
     reply = { status: 404, body: '' }
     const older = server.provider()
     assert.equal(
@@ -492,7 +565,20 @@ test('OpenList direct-upload probes carry escaped paths and back off on unsuppor
       await older.prepareDirectUpload('d.jpg', 1, 'image/jpeg'),
       null,
     )
-    assert.equal(server.requests.length, 4)
+    assert.equal(server.requests.length, countBeforeOlder + 1)
+
+    // Non-string header values are rejected cleanly.
+    reply = openListJson({
+      code: 200,
+      data: {
+        upload_url: 'https://driver.example.com/upload/3',
+        headers: { 'x-id': 123 },
+      },
+    })
+    await assert.rejects(
+      () => server.provider().prepareDirectUpload('c.jpg', 1, 'image/jpeg'),
+      /invalid upload headers/,
+    )
 
     // Any other refusal is a real failure.
     reply = openListJson({ code: 403, message: 'permission denied' })
@@ -523,6 +609,9 @@ test('OpenList lists nested directories, reports failures and stops at looping m
   > = {
     '/photos': [
       { name: 'a.jpg', size: 3 },
+      { name: '.', is_dir: true },
+      { name: '..', is_dir: true },
+      { name: '../escape', is_dir: true },
       { name: 'sub', is_dir: true },
     ],
     '/photos/sub': [{ name: 'b.webp', size: 5 }],
@@ -568,6 +657,10 @@ test('OpenList lists nested directories, reports failures and stops at looping m
         .getPublicUrl('a.jpg'),
       'https://cdn.example.com/photos/a.jpg',
     )
+    assert.equal(
+      server.provider({ baseUrl: '', cdnUrl: '' }).getPublicUrl('a.jpg'),
+      '',
+    )
 
     // Storage-level failures are errors; an absent root simply holds nothing.
     scripted = openListJson({
@@ -577,6 +670,19 @@ test('OpenList lists nested directories, reports failures and stops at looping m
     await assert.rejects(
       () => server.provider().listAll(),
       /OpenList list failed for \/photos \(code 500\): failed get storage: storage not found/,
+    )
+    scripted = openListJson({
+      code: 500,
+      message: 'The specified bucket does not exist',
+    })
+    await assert.rejects(
+      () => server.provider().listAll(),
+      /OpenList list failed for \/photos \(code 500\): The specified bucket does not exist/,
+    )
+    scripted = openListJson({ code: 200 })
+    await assert.rejects(
+      () => server.provider().listAll(),
+      /missing directory payload/,
     )
     scripted = openListJson({ code: 500, message: 'object not found' })
     assert.deepEqual(await server.provider().listAll(), [])

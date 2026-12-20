@@ -161,6 +161,10 @@ Remote media links currently cannot guarantee that every request passes through 
 ChronoFrame uses OpenList's fixed file API (`/api/fs/put`, `/api/fs/remove`, `/api/fs/get`, `/api/fs/list`), so there are no endpoints to configure. The optional CDN URL only changes the public links stored for photos; make sure it serves the same object paths. See the [OpenList documentation](https://doc.oplist.org/) for service setup.
 :::
 
+::: warning Upgrading from custom OpenList endpoints
+Custom OpenList endpoint overrides (including `downloadEndpoint` and legacy `NUXT_PROVIDER_OPENLIST_ENDPOINT_*` / `NUXT_PROVIDER_OPENLIST_PATH_FIELD` environment variables) are ignored. Authenticated reads now rely on `/api/fs/get` returning a working `raw_url`. Before upgrading a deployment that used custom endpoint overrides, expose and verify the standard `/api/fs/*` and download routes against existing objects; if that is not possible, stay on the previous release.
+:::
+
 ## Troubleshooting
 
 | Symptom                            | Check first                                                                 |

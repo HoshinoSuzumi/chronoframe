@@ -17,7 +17,7 @@ const API_TIMEOUT_MS = 30_000
 const TRANSFER_STALL_MS = 30_000
 const TRANSFER_BYTES_PER_SECOND = 100 * 1024
 const UNKNOWN_SIZE_TIMEOUT_MS = 10 * 60_000
-/** Drivers without direct-upload support reject every probe, so do not re-ask per file. */
+/** Servers predating direct upload answer with HTTP 404/405/501; do not re-probe per file. */
 const DIRECT_UPLOAD_PROBE_TTL_MS = 5 * 60_000
 const MAX_LIST_DEPTH = 64
 
@@ -90,14 +90,16 @@ function isObjectNotFound(code: number, message: string): boolean {
   const summary = message.replace(/;?\s*rawPath:.*$/is, '')
   return (
     !/failed get storage|storage not found/i.test(summary) &&
-    /(?:object|file|record) not found|no such file|not exist/i.test(summary)
+    /(?:object|file) not found|no such file|(?:object|file|path|key)\s+(?:does\s+)?not\s+exist/i.test(
+      summary,
+    )
   )
 }
 
 function isDirectUploadUnsupported(code: number, message: string): boolean {
   return (
     [404, 405, 501].includes(code) ||
-    /not supported|unsupported|not implement/i.test(message)
+    /not support|unsupported|not implement/i.test(message)
   )
 }
 
@@ -282,7 +284,18 @@ export class OpenListStorageProvider implements StorageProvider {
     )
     if (isObjectNotFound(envelope.code, envelope.message ?? '')) return null
     this.assertSuccess('metadata lookup', envelope, absoluteKey)
-    return envelope.data ?? null
+    if (
+      !envelope.data ||
+      typeof envelope.data !== 'object' ||
+      Array.isArray(envelope.data)
+    ) {
+      throw new OpenListError(
+        'metadata lookup',
+        { code: envelope.code, detail: 'missing metadata payload' },
+        absoluteKey,
+      )
+    }
+    return envelope.data
   }
 
   async create(
@@ -391,7 +404,7 @@ export class OpenListStorageProvider implements StorageProvider {
   ): Promise<DirectUploadSetup | null> {
     const absoluteKey = this.toAbsolutePath(this.withRoot(key))
     if (Date.now() < this.directUploadUnavailableUntil) return null
-    const reject = () => {
+    const rejectRoute = () => {
       this.directUploadUnavailableUntil =
         Date.now() + DIRECT_UPLOAD_PROBE_TTL_MS
       return null
@@ -403,7 +416,11 @@ export class OpenListStorageProvider implements StorageProvider {
       FS_DIRECT_UPLOAD,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          // Match upload() and FsGetDirectUploadInfo so re-uploads aren't rejected as existing.
+          Overwrite: 'true',
+        },
         body: JSON.stringify({
           // This handler also runs url.PathUnescape, unlike the other fs routes.
           path: encodeURIComponent(path.posix.dirname(absoluteKey)),
@@ -418,15 +435,16 @@ export class OpenListStorageProvider implements StorageProvider {
       absoluteKey,
     )
     // Servers predating the endpoint answer with an HTTP status, never a JSON code.
-    if ([404, 405, 501].includes(response.status)) return reject()
+    if ([404, 405, 501].includes(response.status)) return rejectRoute()
     const envelope = await this.readEnvelope<OpenListDirectUploadInfo | null>(
       response,
       operation,
       absoluteKey,
     )
     if (envelope.code !== API_SUCCESS) {
+      // Driver-level refusals must not poison other mounts or .balance drivers.
       if (isDirectUploadUnsupported(envelope.code, envelope.message ?? ''))
-        return reject()
+        return null
       throw new OpenListError(
         operation,
         { code: envelope.code, detail: envelope.message ?? '' },
@@ -434,9 +452,9 @@ export class OpenListStorageProvider implements StorageProvider {
       )
     }
     const info = envelope.data
-    if (!info?.upload_url) return reject()
+    if (!info?.upload_url) return null
     const method = info.method?.toUpperCase() || 'PUT'
-    if (method !== 'PUT' && method !== 'POST') return reject()
+    if (method !== 'PUT' && method !== 'POST') return null
     let uploadUrl: URL
     try {
       uploadUrl = new URL(info.upload_url)
@@ -453,10 +471,25 @@ export class OpenListStorageProvider implements StorageProvider {
         { detail: 'invalid upload URL protocol' },
         absoluteKey,
       )
+    let headers: Record<string, string> | undefined
+    if (info.headers !== undefined && info.headers !== null) {
+      if (
+        typeof info.headers !== 'object' ||
+        Array.isArray(info.headers) ||
+        Object.values(info.headers).some((value) => typeof value !== 'string')
+      ) {
+        throw new OpenListError(
+          operation,
+          { detail: 'invalid upload headers' },
+          absoluteKey,
+        )
+      }
+      headers = info.headers
+    }
     const token = this.authorization
     if (
       info.upload_url.includes(token) ||
-      Object.values(info.headers || {}).some((value) => value.includes(token))
+      Object.values(headers || {}).some((value) => value.includes(token))
     ) {
       throw new OpenListError(
         operation,
@@ -468,7 +501,7 @@ export class OpenListStorageProvider implements StorageProvider {
     const setup = {
       url: info.upload_url,
       method: method as 'PUT' | 'POST',
-      headers: info.headers,
+      headers,
     }
     const chunkSize = info.chunk_size ?? 0
     if (chunkSize > 0) {
@@ -489,13 +522,38 @@ export class OpenListStorageProvider implements StorageProvider {
     const rootedKey = this.withRoot(key)
     const absoluteKey = this.toAbsolutePath(rootedKey)
     const node = await this.stat(rootedKey)
+    if (!node || node.is_dir) return null
     // raw_url already targets the driver, a proxy route or a signed link, so
     // the server credential must not travel with it.
-    if (!node?.raw_url) return null
+    const rawUrl = typeof node.raw_url === 'string' ? node.raw_url.trim() : ''
+    if (!rawUrl) {
+      throw new OpenListError(
+        'download',
+        { detail: 'missing raw_url in metadata' },
+        absoluteKey,
+      )
+    }
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(rawUrl)
+    } catch {
+      throw new OpenListError(
+        'download',
+        { detail: 'invalid download URL' },
+        absoluteKey,
+      )
+    }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      throw new OpenListError(
+        'download',
+        { detail: 'invalid download URL protocol' },
+        absoluteKey,
+      )
+    }
     const size = typeof node.size === 'number' && node.size > 0 ? node.size : 0
     let response: Response
     try {
-      response = await fetch(node.raw_url, {
+      response = await fetch(parsedUrl.toString(), {
         signal: AbortSignal.timeout(
           size > 0 ? transferTimeoutMs(size) : UNKNOWN_SIZE_TIMEOUT_MS,
         ),
@@ -529,7 +587,9 @@ export class OpenListStorageProvider implements StorageProvider {
   }
 
   getPublicUrl(key: string): string {
-    const base = (this.config.cdnUrl || `${this.baseUrl}/d`).replace(/\/+$/, '')
+    const base = (
+      this.config.cdnUrl || (this.baseUrl ? `${this.baseUrl}/d` : '')
+    ).replace(/\/+$/, '')
     if (!base) return ''
     return `${base}/${this.withRoot(key)
       .split('/')
@@ -579,8 +639,26 @@ export class OpenListStorageProvider implements StorageProvider {
       // An absent root simply holds nothing yet.
       if (isObjectNotFound(envelope.code, envelope.message ?? '')) return
       this.assertSuccess('list', envelope, directory)
-      for (const entry of envelope.data?.content ?? []) {
-        if (!entry.name) continue
+      if (
+        !envelope.data ||
+        typeof envelope.data !== 'object' ||
+        Array.isArray(envelope.data)
+      ) {
+        throw new OpenListError(
+          'list',
+          { code: envelope.code, detail: 'missing directory payload' },
+          directory,
+        )
+      }
+      for (const entry of envelope.data.content ?? []) {
+        if (
+          !entry.name ||
+          entry.name === '.' ||
+          entry.name === '..' ||
+          entry.name.includes('/') ||
+          entry.name.includes('\\')
+        )
+          continue
         const entryKey = relative ? `${relative}/${entry.name}` : entry.name
         if (entry.is_dir) {
           await walk(

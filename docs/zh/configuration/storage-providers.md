@@ -161,6 +161,10 @@ R2 的 S3 Endpoint 用于签名上传，不能当成公开图片域名。将可�
 ChronoFrame 使用 OpenList 固定的文件接口（`/api/fs/put`、`/api/fs/remove`、`/api/fs/get`、`/api/fs/list`），无需配置端点。可选的 CDN URL 只影响照片的公开链接，需确认它指向相同的对象路径。服务相关说明见 [OpenList 文档](https://doc.oplist.org/)。
 :::
 
+::: warning 从自定义 OpenList 端点升级
+自定义 OpenList 端点覆盖（包括 `downloadEndpoint` 以及旧版 `NUXT_PROVIDER_OPENLIST_ENDPOINT_*` / `NUXT_PROVIDER_OPENLIST_PATH_FIELD` 环境变量）已不再生效，鉴权读取改由 `/api/fs/get` 返回可用的 `raw_url`。如果此前部署依赖自定义端点覆盖，请先暴露标准 `/api/fs/*` 及下载路由并确认现有对象可正常读取后再升级；若无法满足，请先停留在旧版本。
+:::
+
 ## 常见问题
 
 | 现象                      | 优先检查                                                 |
