@@ -76,24 +76,24 @@ class OpenListError extends Error {
   }
 }
 
+const OBJECT_NOT_FOUND_REASON =
+  /^(?:(?:the\s+specified\s+)?(?:object|file|path|key)\s+(?:is\s+)?(?:not\s+found|(?:does\s+)?not\s+exist)|no\s+such\s+file(?:\s+or\s+directory)?)\.?$/i
+
 /**
  * Drivers disagree on how a missing object is reported: `fs/get` answers
  * code 404, cloud-drive drivers code 500 "object not found". Storage-level
  * failures (e.g. "failed get storage: storage not found" when no mount
- * matches) must stay on the error path, and `rawPath` echoes the requested
- * path — which may itself contain file names that mimic either shape — so
- * only the driver-authored prefix is matched.
+ * matches) must stay on the error path, and both `rawPath` and embedded
+ * filesystem paths may contain file names that mimic missing-object wording,
+ * so only the final colon-delimited error reason is matched.
  */
 function isObjectNotFound(code: number, message: string): boolean {
   if (code === 404) return true
   if (code !== 500) return false
-  const summary = message.replace(/;?\s*rawPath:.*$/is, '')
-  return (
-    !/failed get storage|storage not found/i.test(summary) &&
-    /(?:object|file) not found|no such file|(?:object|file|path|key)\s+(?:does\s+)?not\s+exist/i.test(
-      summary,
-    )
-  )
+  const summary = message.replace(/;?\s*rawPath:.*$/is, '').trim()
+  if (!summary || /^failed get storage\b/i.test(summary)) return false
+  const reason = summary.slice(summary.lastIndexOf(':') + 1).trim()
+  return OBJECT_NOT_FOUND_REASON.test(reason)
 }
 
 function isDirectUploadUnsupported(code: number, message: string): boolean {

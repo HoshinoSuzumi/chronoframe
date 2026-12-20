@@ -227,6 +227,11 @@ test('OpenList treats only explicit missing-object metadata as absent', async (t
       code: 500,
       message: 'open /photos/missing.mov: no such file or directory',
     },
+    {
+      code: 500,
+      message:
+        'failed to get obj: stat /data/file not found/a.jpg: no such file or directory',
+    },
     { code: 404 },
   ]) {
     response = Response.json(body)
@@ -243,6 +248,8 @@ test('OpenList treats only explicit missing-object metadata as absent', async (t
   for (const message of [
     'failed get storage: storage not found',
     'permission denied: rawPath: /object not found',
+    'failed to get obj: stat /data/normal/a.jpg: permission denied',
+    'failed to get obj: stat /data/file not found/a.jpg: permission denied',
     'The specified bucket does not exist',
     'storage does not exist',
     'mount does not exist',
@@ -401,6 +408,16 @@ test('OpenList reports refused and failed operations instead of success or absen
       () => provider.delete('a.jpg'),
       /OpenList delete failed for \/photos\/a\.jpg \(code 500\): The specified bucket does not exist/,
     )
+    for (const message of [
+      'failed to remove: unlink /data/normal/a.jpg: permission denied',
+      'failed to remove: unlink /data/file not found/a.jpg: permission denied',
+    ]) {
+      remove = openListJson({ code: 500, message })
+      await assert.rejects(
+        () => provider.delete('a.jpg'),
+        /OpenList delete failed for \/photos\/a\.jpg \(code 500\): .*permission denied/,
+      )
+    }
     // A folder the token may not read is a failure, not an absent object.
     meta = openListJson({
       code: 403,
@@ -679,6 +696,16 @@ test('OpenList lists nested directories, reports failures and stops at looping m
       () => server.provider().listAll(),
       /OpenList list failed for \/photos \(code 500\): The specified bucket does not exist/,
     )
+    for (const message of [
+      'failed to list: open /data/normal: permission denied',
+      'failed to list: open /data/file not found: permission denied',
+    ]) {
+      scripted = openListJson({ code: 500, message })
+      await assert.rejects(
+        () => server.provider().listAll(),
+        /OpenList list failed for \/photos \(code 500\): .*permission denied/,
+      )
+    }
     scripted = openListJson({ code: 200 })
     await assert.rejects(
       () => server.provider().listAll(),
