@@ -18,7 +18,7 @@
     "@yeger/vue-masonry-wall": "^6.1.4",
     "dayjs-nuxt": "2.1.11",
     "file-type": "^22.1.1",
-    "maplibre-gl": "^5.24.0",
+    "maplibre-gl": "^5.24.1",
     "motion-v": "^2.6.0",
     "pinia": "^3.0.4",
     "swiper": "^12.2.0",
