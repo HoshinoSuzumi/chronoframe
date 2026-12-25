@@ -23,6 +23,13 @@ export default defineI18nLocaleDetector((event, config) => {
       return locale
     }
 
+    // Fall back to the base language for regional variants (for example
+    // ar-EG or ja-JP) when the base language is a configured locale
+    const baseLanguage = locale.split('-')[0]
+    if (isSupportedLocale(baseLanguage)) {
+      return baseLanguage
+    }
+
     // Try to get fallback locale from config.fallbackLocale
     const fallbackLocales = config.fallbackLocale as
       | Record<string, Locale[]>
