@@ -1,11 +1,5 @@
 import type { Locale } from 'vue-i18n'
-import i18nOptions from './i18n.options'
-
-const SUPPORTED_LOCALES = i18nOptions.locales.map(({ code }) => code)
-
-function isSupportedLocale(localeString: string): localeString is Locale {
-  return SUPPORTED_LOCALES.some((locale) => locale === localeString)
-}
+import i18nOptions, { isAppLocaleCode } from './i18n.options'
 
 // Detect based on query, cookie, header
 export default defineI18nLocaleDetector((event, config) => {
@@ -19,8 +13,15 @@ export default defineI18nLocaleDetector((event, config) => {
     }
 
     // Check if locale exists in configured locales
-    if (isSupportedLocale(locale)) {
+    if (isAppLocaleCode(locale)) {
       return locale
+    }
+
+    // Fall back to the base language for regional variants (for example
+    // ar-EG or ja-JP) when the base language is a configured locale
+    const [baseLanguage] = locale.split('-')
+    if (isAppLocaleCode(baseLanguage)) {
+      return baseLanguage
     }
 
     // Try to get fallback locale from config.fallbackLocale
@@ -30,7 +31,7 @@ export default defineI18nLocaleDetector((event, config) => {
     if (fallbackLocales && fallbackLocales[locale]) {
       const fallbacks = fallbackLocales[locale]
       for (const fallback of fallbacks) {
-        if (isSupportedLocale(fallback)) {
+        if (isAppLocaleCode(fallback)) {
           return fallback
         }
       }
