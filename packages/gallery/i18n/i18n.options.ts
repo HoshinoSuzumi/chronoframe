@@ -14,6 +14,7 @@ export type AppLocaleCode =
   | 'en'
   | 'ja'
   | 'ru'
+  | 'ar'
 
 type AppLocaleObject = LocaleObject<AppLocaleCode> & {
   label: string
@@ -63,6 +64,13 @@ export const locales: AppLocaleObject[] = [
     file: 'ru.json',
     language: 'ru',
   },
+  {
+    code: 'ar',
+    name: 'العربية',
+    label: 'العربية (Arabic)',
+    file: 'ar.json',
+    language: 'ar',
+  },
 ]
 
 export const localeCodes = locales.map(({ code }) => code)
@@ -78,6 +86,7 @@ export const dayjsLocales: DayjsLocale[] = [
   'en',
   'ja',
   'ru',
+  'ar',
 ]
 
 export default {

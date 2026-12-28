@@ -1,0 +1,2028 @@
+{
+  "albumProtectionWarning": {
+    "title": "قيود حماية الألبوم بكلمة مرور",
+    "description": "لا تستطيع كلمات مرور الألبومات حماية روابط الصور العامة على S3 أو OpenList أو CDN: فمن يملك الرابط المباشر يستطيع الوصول إلى الملف دون كلمة المرور. استخدم التخزين المحلي للألبومات المحمية. تغيير كلمة المرور أو التخزين الافتراضي لا يلغي الروابط القائمة ولا النسخ المخزَّنة مؤقتًا. وإذا كانت الصور عامة بالفعل، فأوقف الوصول العام من التخزين أو CDN، وامسح ذاكرات التخزين المؤقت، وغيّر روابط العناصر."
+  },
+  "plural": {
+    "photo": "لا توجد صور | صورة واحدة | صورتان | {count} صور | {count} صورة | {count} صورة",
+    "selectedPhoto": "لا توجد صور محددة | صورة واحدة محددة | صورتان محددتان | {count} صور محددة | {count} صورة محددة | {count} صورة محددة"
+  },
+  "ui": {
+    "locale": {
+      "label": "اللغة",
+      "auto": "تلقائي (لغة المتصفح)"
+    },
+    "action": {
+      "more": {
+        "tooltip": "خيارات أكثر"
+      },
+      "filter": {
+        "tooltip": "تصفية الصور",
+        "title": "تصفية الصور",
+        "clearAll": "مسح الكل",
+        "tabs": {
+          "tags": "الوسوم",
+          "cameras": "الكاميرات",
+          "lenses": "العدسات",
+          "cities": "المدن",
+          "ratings": "التقييمات"
+        },
+        "empty": {
+          "tags": "لا توجد وسوم",
+          "cameras": "لا توجد معلومات كاميرا",
+          "lenses": "لا توجد معلومات عدسة",
+          "cities": "لا توجد معلومات مدينة"
+        },
+        "rating": {
+          "showAll": "عرض كل الصور",
+          "showStarsAndAbove": "عرض الصور بتقييم {count} نجمة أو أعلى"
+        },
+        "searchPlaceholder": "ابحث في أسماء الملفات وغيرها...",
+        "shuffleTooltip": "خلط القائمة"
+      },
+      "select": {
+        "rangeTip": "نصيحة: اضغط باستمرار على Shift وانقر لتحديد مجموعة صور"
+      },
+      "sort": {
+        "tooltip": "ترتيب الصور",
+        "title": "ترتيب حسب",
+        "options": {
+          "dateTakenDesc": "تاريخ الالتقاط (الأحدث أولًا)",
+          "dateTakenAsc": "تاريخ الالتقاط (الأقدم أولًا)",
+          "lastModifiedDesc": "آخر تعديل (الأحدث أولًا)",
+          "lastModifiedAsc": "آخر تعديل (الأقدم أولًا)",
+          "fileSizeAsc": "حجم الملف (تصاعدي)",
+          "fileSizeDesc": "حجم الملف (تنازلي)",
+          "titleAsc": "العنوان (تصاعدي)",
+          "titleDesc": "العنوان (تنازلي)",
+          "shuffle": "خلط"
+        }
+      },
+      "theme": {
+        "tooltip": "سمة الألوان"
+      },
+      "dashboard": {
+        "tooltip": "لوحة التحكم"
+      },
+      "logout": {
+        "tooltip": "تسجيل الخروج"
+      },
+      "globe": {
+        "tooltip": "الكرة الأرضية"
+      },
+      "home": {
+        "tooltip": "العودة إلى الرئيسية"
+      },
+      "share": {
+        "tooltip": "مشاركة الصورة",
+        "title": "مشاركة الصورة",
+        "tabs": {
+          "social": "مشاركة اجتماعية",
+          "advanced": "مشاركة متقدمة"
+        },
+        "platforms": {
+          "twitter": "تويتر",
+          "telegram": "تيليجرام",
+          "weibo": "ويبو",
+          "facebook": "فيسبوك",
+          "whatsapp": "واتساب",
+          "linkedin": "لينكدإن"
+        },
+        "actions": {
+          "nativeShareShort": "مشاركة",
+          "originalShort": "الأصلية",
+          "shareCardShort": "بطاقة المشاركة",
+          "nativeShare": "استخدام مشاركة النظام",
+          "copyLink": "نسخ الرابط",
+          "copied": "تم النسخ",
+          "close": "إغلاق",
+          "otherPlatforms": "خيارات مشاركة أخرى",
+          "retry": "إعادة المحاولة",
+          "copyImage": "نسخ الصورة",
+          "downloadImage": "تنزيل الأصلية",
+          "generateShareImage": "إنشاء صورة مشاركة",
+          "shareUrl": "رابط المشاركة",
+          "downloadOgImage": "تنزيل بطاقة المشاركة",
+          "downloadOriginal": "تنزيل الأصلية",
+          "downloadOriginalImage": "تنزيل الصورة الأصلية"
+        },
+        "success": {
+          "linkCopied": "تم نسخ الرابط إلى الحافظة",
+          "imageCopied": "تم نسخ الصورة إلى الحافظة",
+          "ogImageDownloaded": "تم تنزيل صورة المعاينة بنجاح",
+          "originalImageDownloaded": "تم تنزيل الصورة الأصلية بنجاح"
+        },
+        "error": {
+          "copyNotSupported": "النسخ غير مدعوم في هذا المتصفح",
+          "shareFailed": "فشلت المشاركة",
+          "nativeShareFailed": "فشلت مشاركة النظام",
+          "linkCopyFailed": "تعذر نسخ الرابط",
+          "ogImageDownloadFailed": "تعذر تنزيل صورة المعاينة",
+          "originalImageDownloadFailed": "تعذر تنزيل الصورة الأصلية"
+        },
+        "ogImage": {
+          "title": "معاينة المشاركة",
+          "alt": "صورة معاينة مشاركة الصورة",
+          "loading": "جارٍ التحميل...",
+          "loadError": "تعذر التحميل"
+        },
+        "fallback": {
+          "photoTitle": "صورة جميلة"
+        },
+        "text": {
+          "prefix": "ألقِ نظرة على هذه الصورة:"
+        }
+      },
+      "backtotop": {
+        "tooltip": "العودة إلى الأعلى",
+        "ariaLabel": "العودة إلى الأعلى"
+      }
+    },
+    "stats": {
+      "totalPhotosWithRange": "{range}، الإجمالي @:plural.photo",
+      "noPhotosTip": "لا توجد صور بعد، ارفع بعضها الآن!"
+    },
+    "livePhoto": "صورة حية",
+    "indexPanelCountCity": "و{count} مدينة أخرى",
+    "album": {
+      "noImage": "ألبوم فارغ",
+      "emptyAlbumTip": "أضف صورًا للبدء",
+      "noDescription": "لا يوجد وصف"
+    },
+    "loading": "جارٍ التحميل",
+    "photo": {
+      "untitled": "بدون عنوان",
+      "altFallback": "صورة",
+      "loadError": "تعذر تحميل الصورة",
+      "avatarAlt": "الصورة الرمزية للمالك"
+    },
+    "authForm": {
+      "logoAlt": "شعار التطبيق"
+    },
+    "histogram": {
+      "rendering": "جارٍ العرض",
+      "loadError": "تعذر تحميل المدرج التكراري"
+    },
+    "calendarHeatmap": {
+      "on": "في",
+      "contributions": "مساهمات"
+    }
+  },
+  "album": {
+    "list": {
+      "loading": "جارٍ تحميل الألبومات…",
+      "emptyTitle": "لا توجد ألبومات للعرض",
+      "emptyDescription": "يُرجى العودة لاحقًا.",
+      "errorTitle": "تعذر تحميل الألبومات",
+      "errorDescription": "حدث خطأ ما. يُرجى المحاولة مرة أخرى.",
+      "retry": "إعادة المحاولة"
+    },
+    "passwordRequired": "كلمة المرور مطلوبة",
+    "passwordPlaceholder": "أدخل كلمة مرور الألبوم",
+    "incorrectPassword": "كلمة المرور غير صحيحة",
+    "tooManyAttempts": "محاولات كثيرة جدًا. حاول مرة أخرى خلال دقيقة.",
+    "unlock": "فتح الألبوم",
+    "notFound": "الألبوم غير موجود",
+    "noDateInfo": "لا توجد معلومات تاريخ",
+    "noPhotosTip": "لا توجد صور في هذا الألبوم بعد",
+    "emptyAlbumTitle": "هذا الألبوم فارغ",
+    "emptyAlbumDescription": "ستُعرض هنا لحظات أجمل.",
+    "failedToLoadTitle": "تعذر تحميل الألبوم",
+    "failedToLoadDescription": "حدث خطأ أثناء تحميل هذا الألبوم.",
+    "failedToLoad": "تعذر تحميل الألبوم",
+    "backToAlbums": "العودة إلى الألبومات",
+    "noDescription": "لا يوجد وصف",
+    "photo": "لا توجد صور | صورة واحدة | صورتان | {count} صور | {count} صورة | {count} صورة",
+    "createdAt": "أُنشئ {time}",
+    "metadata": {
+      "photos": "الصور",
+      "dateRange": "نطاق التاريخ",
+      "created": "أُنشئ"
+    },
+    "createdTooltip": "أُنشئ: {date}",
+    "uploadToThisAlbum": "الرفع إلى هذا الألبوم"
+  },
+  "map": {
+    "setupNotice": {
+      "title": "خدمة الخرائط غير مهيأة",
+      "description": "تحتاج هذه الخريطة إلى رمز وصول من MapTiler أو Mapbox قبل أن تُحمَّل. يمكن للمشرف إضافته من إعدادات الخريطة والموقع. ويمكن أيضًا استخدام رابط نمط MapLibre مخصص بدلًا من رمز MapTiler.",
+      "openSettings": "فتح إعدادات الخريطة",
+      "dismiss": "إغلاق"
+    },
+    "cluster": {
+      "details": "انقر لعرض التفاصيل",
+      "nearbyPhotos": "{0} صورة قريبة",
+      "altFallback": "مجموعة {id}"
+    },
+    "photo": {
+      "altFallback": "صورة {id}",
+      "unknownCoord": "غير معروف"
+    }
+  },
+  "minimap": {
+    "loading": "جارٍ تحميل الخريطة المصغرة..."
+  },
+  "viewer": {
+    "hint": {
+      "livePhoto": {
+        "mobile": "اضغط مطولًا لتشغيل الصور الحية · انقر نقرًا مزدوجًا أو قرّب بإصبعيك",
+        "desktop": "مرّر فوق أيقونة التشغيل · انقر نقرًا مزدوجًا أو استخدم عجلة التمرير للتكبير"
+      },
+      "mobile": "انقر نقرًا مزدوجًا أو قرّب بإصبعيك",
+      "desktop": "انقر نقرًا مزدوجًا أو كبّر بعجلة الفأرة"
+    },
+    "reaction": {
+      "add": "تفاعل",
+      "change": "تفاعلت",
+      "count": "لا توجد تفاعلات | تفاعل واحد | تفاعلان | {count} تفاعلات | {count} تفاعلًا | {count} تفاعل",
+      "like": "لقطة رائعة",
+      "love": "أحببتها",
+      "amazing": "مذهلة",
+      "funny": "هههه",
+      "wow": "واو",
+      "sad": "مؤثرة",
+      "fire": "حماس",
+      "sparkle": "لمعة",
+      "error": {
+        "title": "فشل التفاعل",
+        "rateLimited": "طلبات كثيرة جدًا، يُرجى المحاولة لاحقًا"
+      }
+    },
+    "photoload": {
+      "loadError": "فشل تحميل الصورة",
+      "loading": "جارٍ تحميل الصورة",
+      "converting": "جارٍ التحويل...",
+      "loadingWebGL": "جارٍ تحميل WebGL...",
+      "loadingHEIC": "جارٍ تحميل صورة HEIC...",
+      "loadingTexture": "جارٍ بناء النسيج"
+    }
+  },
+  "exif": {
+    "sections": {
+      "basic": "معلومات أساسية",
+      "deviceInfomation": "معلومات المعدات",
+      "specification": "المعاملات التقنية",
+      "rating": "التقييم",
+      "tags": "الكلمات المفتاحية",
+      "albums": "الألبومات المضمَّنة",
+      "histogram": "المدرج التكراري",
+      "capture": {},
+      "shooting": {
+        "parameters": "معاملات التصوير",
+        "mode": "وضع التصوير"
+      }
+    },
+    "aperture": "قيمة فتحة العدسة",
+    "dateTaken": {
+      "title": "وقت التصوير"
+    },
+    "filename": "اسم الملف",
+    "fileSize": "حجم الملف",
+    "resolution": "الدقة",
+    "pixels": "البكسلات",
+    "colorSpace": {
+      "title": "مساحة اللون"
+    },
+    "artist": "الفنان",
+    "software": "البرنامج",
+    "tz": "المنطقة الزمنية",
+    "country": "الدولة",
+    "city": "المدينة",
+    "gps": {
+      "title": "الإحداثيات"
+    },
+    "focal": {
+      "length": {
+        "actual": "البعد البؤري",
+        "equivalent": "مكافئ 35 مم"
+      },
+      "plane": {
+        "resolution": "دقة المستوى البؤري"
+      }
+    },
+    "exposure": {
+      "time": "زمن التعريض",
+      "program": "برنامج التعريض",
+      "mode": "وضع التعريض"
+    },
+    "camera": "الكاميرا",
+    "lens": "العدسة",
+    "maxAperture": "أقصى فتحة للعدسة",
+    "wb": {
+      "title": "توازن اللون الأبيض",
+      "shiftAB": "إزاحة توازن اللون الأبيض (كهرماني-أزرق)",
+      "shiftGM": "إزاحة توازن اللون الأبيض (أخضر-أرجواني)",
+      "bias": "انحياز توازن اللون الأبيض",
+      "fineTune": "ضبط دقيق لتوازن اللون الأبيض"
+    },
+    "metering": {
+      "title": "وضع القياس"
+    },
+    "flash": {
+      "title": "الفلاش",
+      "meteringMode": "وضع قياس الفلاش"
+    },
+    "scene": {
+      "captureType": "نوع التقاط المشهد"
+    },
+    "brightness": {
+      "value": "السطوع"
+    },
+    "sensing": {
+      "method": "طريقة الاستشعار"
+    },
+    "values": {
+      "exposureProgram": {
+        "notDefined": "غير محدد",
+        "manual": "يدوي",
+        "programAe": "برنامج AE",
+        "aperturePriorityAe": "أولوية فتحة العدسة AE",
+        "shutterSpeedPriorityAe": "أولوية سرعة الغالق AE",
+        "creativeSlowSpeed": "إبداعي (سرعة بطيئة)",
+        "actionHighSpeed": "حركة (سرعة عالية)",
+        "portrait": "بورتريه",
+        "landscape": "مناظر طبيعية",
+        "bulb": "Bulb"
+      },
+      "exposureMode": {
+        "auto": "تلقائي",
+        "manual": "يدوي",
+        "autoBracket": "تعريض تلقائي متعدد"
+      },
+      "flash": {
+        "noFlash": "بدون فلاش",
+        "fired": "أُطلق",
+        "firedReturnNotDetected": "أُطلق، لم يُكتشف الارتداد",
+        "firedReturnDetected": "أُطلق، اكتُشف الارتداد",
+        "onDidNotFire": "مُشغَّل، لم يُطلق",
+        "onFired": "مُشغَّل، أُطلق",
+        "onReturnNotDetected": "مُشغَّل، لم يُكتشف الارتداد",
+        "onReturnDetected": "مُشغَّل، اكتُشف الارتداد",
+        "offDidNotFire": "مُطفأ، لم يُطلق",
+        "offDidNotFireReturnNotDetected": "مُطفأ، لم يُطلق، لم يُكتشف الارتداد",
+        "autoDidNotFire": "تلقائي، لم يُطلق",
+        "autoFired": "تلقائي، أُطلق",
+        "autoFiredReturnNotDetected": "تلقائي، أُطلق، لم يُكتشف الارتداد",
+        "autoFiredReturnDetected": "تلقائي، أُطلق، اكتُشف الارتداد",
+        "noFlashFunction": "بدون وظيفة فلاش",
+        "offNoFlashFunction": "مُطفأ، بدون وظيفة فلاش",
+        "firedRedEyeReduction": "أُطلق، تقليل العين الحمراء",
+        "firedRedEyeReductionReturnNotDetected": "أُطلق، تقليل العين الحمراء، لم يُكتشف الارتداد",
+        "firedRedEyeReductionReturnDetected": "أُطلق، تقليل العين الحمراء، اكتُشف الارتداد",
+        "onRedEyeReduction": "مُشغَّل، تقليل العين الحمراء",
+        "onRedEyeReductionReturnNotDetected": "مُشغَّل، تقليل العين الحمراء، لم يُكتشف الارتداد",
+        "onRedEyeReductionReturnDetected": "مُشغَّل، تقليل العين الحمراء، اكتُشف الارتداد",
+        "offRedEyeReduction": "مُطفأ، تقليل العين الحمراء",
+        "autoDidNotFireRedEyeReduction": "تلقائي، لم يُطلق، تقليل العين الحمراء",
+        "autoFiredRedEyeReduction": "تلقائي، أُطلق، تقليل العين الحمراء",
+        "autoFiredRedEyeReductionReturnNotDetected": "تلقائي، أُطلق، تقليل العين الحمراء، لم يُكتشف الارتداد",
+        "autoFiredRedEyeReductionReturnDetected": "تلقائي، أُطلق، تقليل العين الحمراء، اكتُشف الارتداد"
+      },
+      "meteringMode": {
+        "unknown": "غير معروف",
+        "average": "متوسط",
+        "centerWeightedAverage": "متوسط مرجَّح للمركز",
+        "spot": "نقطي",
+        "multiSpot": "نقطي متعدد",
+        "multiSegment": "متعدد المقاطع",
+        "partial": "جزئي",
+        "other": "أخرى"
+      },
+      "whiteBalance": {
+        "auto": "تلقائي",
+        "manual": "يدوي",
+        "auto1": "تصحيح عادي، محايد",
+        "auto2": "الحفاظ على دفء ألوان الإضاءة المحيطة"
+      },
+      "sceneCaptureType": {
+        "standard": "قياسي",
+        "landscape": "مناظر طبيعية",
+        "portrait": "بورتريه",
+        "night": "ليلي",
+        "other": "أخرى"
+      },
+      "sensingMethod": {
+        "notDefined": "غير محدد",
+        "monochromeArea": "مساحة أحادية اللون",
+        "oneChipColorArea": "مساحة لونية بشريحة واحدة",
+        "twoChipColorArea": "مساحة لونية بشريحتين",
+        "threeChipColorArea": "مساحة لونية بثلاث شرائح",
+        "colorSequentialArea": "مساحة لونية متتالية",
+        "monochromeLinear": "خطي أحادي اللون",
+        "trilinear": "ثلاثي خطي",
+        "colorSequentialLinear": "خطي لوني متتالٍ"
+      },
+      "colorSpace": {
+        "srgb": "sRGB",
+        "adobeRgb": "Adobe RGB",
+        "wideGamutRgb": "Wide Gamut RGB",
+        "displayP3": "Display P3",
+        "iccProfile": "ملف ICC",
+        "uncalibrated": "غير معاير",
+        "rgb": "RGB"
+      }
+    },
+    "iso": "ISO"
+  },
+  "title": {
+    "gallery": "المعرض",
+    "fallback": {
+      "photo": "صورة"
+    },
+    "dashboard": "لوحة التحكم",
+    "photos": "الصور",
+    "locations": "المواقع",
+    "globe": "كرة الصور",
+    "queue": "إدارة المهام",
+    "logs": "سجلات النظام",
+    "albums": "الألبومات",
+    "siteAdministration": "إعدادات الموقع",
+    "location": "خدمات الموقع الجغرافي",
+    "generalSettings": "الإعدادات العامة",
+    "appearanceSettings": "إعدادات المظهر",
+    "privacySettings": "إعدادات الخصوصية",
+    "mapAndLocation": "الخريطة والموقع",
+    "storageSettings": "إعدادات التخزين",
+    "systemSettings": "إعدادات النظام",
+    "analyticsSettings": "التحليلات والتتبع"
+  },
+  "auth": {
+    "form": {
+      "errors": {
+        "invalidEmail": "عنوان البريد الإلكتروني غير صالح",
+        "invalidPassword": "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل"
+      },
+      "signin": {
+        "title": "تسجيل الدخول",
+        "subtitle": "سجّل الدخول إلى {0}"
+      },
+      "action": {
+        "backToHome": "العودة إلى الرئيسية",
+        "or": "أو",
+        "continue": "متابعة"
+      },
+      "labels": {
+        "email": "البريد الإلكتروني",
+        "password": "كلمة المرور"
+      }
+    },
+    "messages": {
+      "loginFailed": {
+        "title": "فشل تسجيل الدخول",
+        "description": "حدث خطأ غير متوقع. يُرجى المحاولة مرة أخرى."
+      }
+    }
+  },
+  "common": {
+    "unknown": "غير معروف",
+    "unsavedChanges": "هناك تغييرات غير محفوظة.",
+    "months": {
+      "jan": "يناير",
+      "feb": "فبراير",
+      "mar": "مارس",
+      "apr": "أبريل",
+      "may": "مايو",
+      "jun": "يونيو",
+      "jul": "يوليو",
+      "aug": "أغسطس",
+      "sep": "سبتمبر",
+      "oct": "أكتوبر",
+      "nov": "نوفمبر",
+      "dec": "ديسمبر"
+    },
+    "days": {
+      "sun": "الأحد",
+      "mon": "الاثنين",
+      "tue": "الثلاثاء",
+      "wed": "الأربعاء",
+      "thu": "الخميس",
+      "fri": "الجمعة",
+      "sat": "السبت"
+    },
+    "heatmap": {
+      "legend": {
+        "less": "أقل",
+        "more": "أكثر",
+        "recentlyYear": "العام الماضي"
+      },
+      "tooltip": {
+        "data": "{0} التقط {1} صورة",
+        "noData": "{0} ليس لديه صور"
+      }
+    },
+    "actions": {
+      "save": "حفظ",
+      "saveSettings": "حفظ الإعدادات",
+      "reset": "إعادة تعيين",
+      "cancel": "إلغاء",
+      "continue": "متابعة",
+      "delete": "حذف",
+      "edit": "تعديل"
+    },
+    "albumAssignment": {
+      "warning": "لم تتم إضافة الألبوم",
+      "missing": "تم رفع الصورة، لكن الألبوم المحدد حُذف قبل إضافتها."
+    },
+    "unknownError": "خطأ غير معروف"
+  },
+  "upload": {
+    "duplicate": {
+      "block": {
+        "title": "الملف موجود بالفعل",
+        "message": "الصورة «{fileName}» موجودة بالفعل ولا يُسمح بالرفع المكرر",
+        "suggestion": "يمكنك: 1) إعادة تسمية الملف ورفعه مرة أخرى؛ 2) التبديل إلى «وضع التحذير» في الإعدادات للسماح بالاستبدال"
+      },
+      "skip": {
+        "title": "تم تخطي الملف المكرر",
+        "message": "الصورة «{fileName}» موجودة بالفعل وتم تخطيها تلقائيًا",
+        "info": "الصورة الحالية التُقطت في {dateTaken}",
+        "addedToAlbum": "أُضيفت الصورة الحالية إلى الألبوم المحدد. لم يُرفع الملف المكرر.",
+        "alreadyInAlbum": "الصورة الحالية موجودة بالفعل في الألبوم المحدد. لم يُرفع الملف المكرر.",
+        "albumAddFailed": "لم يُرفع الملف المكرر، وتعذر إضافة الصورة الحالية إلى الألبوم المحدد. استخدم «إضافة إلى ألبوم» في مكتبة الصور."
+      },
+      "warn": {
+        "title": "تم اكتشاف ملف مكرر",
+        "message": "الصورة «{fileName}» موجودة بالفعل. المتابعة ستستبدل الصورة الحالية",
+        "warning": "استبدال ملف الصورة الحالي",
+        "info": "الصورة الحالية: {title}، التُقطت في {dateTaken}"
+      }
+    },
+    "success": {
+      "upload": {
+        "single": "تم رفع الصورة بنجاح، جارٍ المعالجة...",
+        "multiple": "تم رفع {count} صورة بنجاح، جارٍ المعالجة..."
+      },
+      "check": {
+        "title": "اكتمل الفحص",
+        "message": "تم فحص {total} ملفًا، ووُجد {duplicates} مكررًا"
+      }
+    },
+    "error": {
+      "required": {
+        "title": "معامل مطلوب مفقود",
+        "message": "يُرجى تقديم المعامل {field}"
+      },
+      "invalidType": {
+        "title": "نوع ملف غير مدعوم",
+        "message": "نوع وسائط غير مدعوم: {type}",
+        "suggestion": "الأنواع المسموحة: {allowed}"
+      },
+      "tooLarge": {
+        "title": "الملف كبير جدًا",
+        "message": "حجم الملف {size} ميغابايت يتجاوز الحد",
+        "suggestion": "الحد الأقصى المسموح: {maxSize} ميغابايت"
+      },
+      "uploadFailed": {
+        "title": "فشل الرفع",
+        "message": "حدث خطأ أثناء الرفع، يُرجى المحاولة لاحقًا"
+      }
+    },
+    "runtimeError": {
+      "missingEtag": "لا يعرض رد التخزين قيمة ETag. أضف ETag إلى إعداد ExposeHeaders في CORS للـ bucket.",
+      "networkFailed": "فشل الاتصال بالشبكة",
+      "clientError": "خطأ من العميل ({status})",
+      "serverError": "خطأ من الخادم ({status})",
+      "networkError": "خطأ في الشبكة (الحالة: {status})",
+      "timeout": "انتهت مهلة الرفع ({timeout} مللي ثانية)",
+      "aborted": "أُلغي الرفع",
+      "badRequest": "صيغة الطلب غير صحيحة",
+      "unauthorized": "وصول غير مصرح به",
+      "forbidden": "الوصول ممنوع",
+      "notFound": "لم يتم العثور على نقطة نهاية الرفع",
+      "conflict": "تعارض في الملف",
+      "fileTooLarge": "الملف كبير جدًا",
+      "unsupportedType": "نوع ملف غير مدعوم",
+      "rateLimited": "تم تجاوز حد معدل الرفع",
+      "internalServerError": "خطأ داخلي في الخادم",
+      "serviceUnavailable": "الخادم غير متاح مؤقتًا",
+      "httpError": "خطأ HTTP: {status}",
+      "retrying": "{message} (المحاولة {attempt}/{max})"
+    },
+    "progress": {
+      "calculating": "جارٍ الحساب...",
+      "seconds": "{seconds} ث"
+    }
+  },
+  "dashboard": {
+    "photos": {
+      "layouts": {
+        "label": "تخطيط مكتبة الصور",
+        "list": "قائمة",
+        "masonry": "شبكة متداخلة"
+      },
+      "title": "رفع الصور",
+      "subtitle": "ستُعالَج الصور تلقائيًا وتُضاف إلى مكتبتك. يمكنك تنظيم صورك لاحقًا من قسم {0}.",
+      "supportedFormats": "JPEG / PNG / HEIC / JPEG XL / صورة حية / صورة متحركة",
+      "maxFileSize": "الحد الأقصى {size} ميغابايت",
+      "buttons": {
+        "upload": "رفع الصور",
+        "queue": "قائمة المهام"
+      },
+      "uploader": {
+        "label": "اسحب وأفلت أو انقر لاختيار الصور",
+        "description": "يدعم صور JPEG وPNG وHEIC وJPEG XL، وفيديوهات الصور الحية بصيغة MOV. الحد الأقصى لحجم الملف: {maxSize} ميغابايت للملف الواحد"
+      },
+      "toolbar": {
+        "title": "إدارة الصور",
+        "filter": "تصفية",
+        "refresh": "تحديث"
+      },
+      "photoFilter": {
+        "all": "كل الصور",
+        "livephoto": "صورة حية",
+        "static": "صور ثابتة"
+      },
+      "stats": {
+        "photos": "صور",
+        "livePhotos": "صور حية"
+      },
+      "table": {
+        "columns": {
+          "thumbnail": {
+            "title": "مصغّرة",
+            "action": "فتح الصورة في تبويب جديد"
+          },
+          "id": "معرّف الصورة",
+          "title": "عنوان الصورة",
+          "tags": "الكلمات المفتاحية",
+          "rating": "التقييم",
+          "isLivePhoto": "صورة حية",
+          "location": "الموقع",
+          "dateTaken": "تاريخ الالتقاط",
+          "lastModified": "آخر تعديل",
+          "fileSize": "حجم الملف",
+          "colorSpace": "مساحة اللون",
+          "reactions": "التفاعلات",
+          "actions": "الإجراءات"
+        },
+        "cells": {
+          "noTags": "لا توجد وسوم",
+          "noRating": "بدون تقييم",
+          "noGps": "لا توجد معلومات GPS",
+          "unknown": "غير معروف",
+          "staticPhoto": "صورة ثابتة",
+          "noReactions": "لا توجد تفاعلات"
+        },
+        "columnVisibility": {
+          "button": "الأعمدة",
+          "description": "إظهار الأعمدة أو إخفاؤها"
+        },
+        "selectAllAria": "تحديد الكل",
+        "selectRowAria": "تحديد الصف",
+        "thumbnailAlt": "مصغّرة الصورة"
+      },
+      "actions": {
+        "reprocess": "إعادة المعالجة",
+        "refreshLocation": "إعادة جلب المدينة",
+        "eraseLocationInfo": "مسح معلومات الموقع",
+        "delete": "حذف",
+        "editMetadata": "تعديل البيانات الوصفية",
+        "previewPhoto": "معاينة الصورة"
+      },
+      "selection": {
+        "selected": "تم تحديد {count} من {total} صفًا",
+        "batchReprocess": "إعادة المعالجة",
+        "batchEraseLocation": "مسح معلومات الموقع",
+        "batchDownload": "تنزيل",
+        "batchDelete": "حذف جماعي",
+        "addToAlbum": "إضافة إلى ألبوم"
+      },
+      "slideover": {
+        "title": "رفع الصور",
+        "description": "اسحب وأفلت أو اختر الملفات. ستُعالَج الصور تلقائيًا وتُضاف إلى المكتبة.",
+        "album": {
+          "label": "إضافة إلى ألبوم (اختياري)",
+          "description": "تُضاف كل الصور التي تم رفعها بنجاح إلى هذا الألبوم.",
+          "none": "بدون ألبوم",
+          "empty": "لا توجد ألبومات متاحة بعد.",
+          "hidden": "مخفي",
+          "passwordProtected": "محمي بكلمة مرور",
+          "loadFailed": "تعذر تحميل الألبومات. حاول مرة أخرى.",
+          "loadFailedUpload": "تعذر تحميل الألبومات. أعد المحاولة، أو اختر بدون ألبوم للرفع دون ألبوم.",
+          "retry": "إعادة المحاولة",
+          "unavailable": "الألبوم المحدد غير متاح. اختر ألبومًا آخر قبل الرفع.",
+          "requestedUnavailable": "هذا الألبوم لم يعد موجودًا. اختر ألبومًا آخر قبل الرفع."
+        },
+        "options": {
+          "eraseLocation": {
+            "label": "مسح معلومات الموقع عند الرفع",
+            "description": "يمكن لهذا الرفع تجاوز الإعداد الافتراضي للنظام، ويمكن تشغيله أو إيقافه في أي وقت."
+          },
+          "duplicateCheck": {
+            "label": "سياسة الملفات المكررة",
+            "descriptionEnabled": "كشف الملفات المكررة مُفعَّل، وستتبع الملفات المتشابهة في الاسم وضع المعالجة المحدد.",
+            "descriptionDisabled": "كشف الملفات المكررة مُعطَّل، وستكمل الملفات المتشابهة في الاسم الرفع مباشرة.",
+            "enabled": "الكشف مُفعَّل",
+            "disabled": "الكشف مُعطَّل",
+            "currentMode": "الوضع الحالي: {mode}"
+          }
+        },
+        "buttons": {
+          "clear": "مسح التحديد",
+          "upload": "رفع {count} ملف"
+        },
+        "footer": {
+          "noSelection": "يُرجى اختيار صور للرفع",
+          "prepared": "{count} ملف · {size}"
+        }
+      },
+      "delete": {
+        "single": {
+          "title": "حذف الصورة",
+          "message": "هل أنت متأكد أنك تريد حذف هذه الصورة؟"
+        },
+        "batch": {
+          "title": "حذف صور متعددة",
+          "message": "هل أنت متأكد أنك تريد حذف {count} صورة محددة؟"
+        },
+        "warning": "سيؤدي حذف الصورة إلى إزالة الأصلية والمصغّرة وفيديو الصورة الحية، ولا يمكن التراجع عن ذلك.",
+        "buttons": {
+          "cancel": "إلغاء",
+          "confirm": "تأكيد الحذف"
+        }
+      },
+      "livePhotoModal": {
+        "title": "صورة حية: {title}",
+        "staticImage": "صورة ثابتة",
+        "livePhotoVideo": "فيديو الصورة الحية",
+        "buttons": {
+          "openVideo": "فتح الفيديو في نافذة جديدة",
+          "downloadVideo": "تنزيل الفيديو",
+          "close": "إغلاق"
+        },
+        "notSupported": "متصفحك لا يدعم تشغيل الفيديو"
+      },
+      "messages": {
+        "uploadSuccess": "تم رفع الصورة بنجاح، جارٍ المعالجة...",
+        "uploadMultipleSuccess": "تم رفع {count} صورة بنجاح، جارٍ المعالجة...",
+        "reprocessSuccess": "تمت إضافة مهمة إعادة المعالجة",
+        "batchReprocessSuccess": "تم إرسال {count} صورة إلى قائمة إعادة المعالجة بنجاح",
+        "batchReprocessing": "جارٍ إرسال مهام إعادة المعالجة...",
+        "reprocessTaskId": "معرّف المهمة: {taskId}",
+        "deleteSuccess": "تم حذف الصورة بنجاح",
+        "batchDeleteSuccess": "تم حذف {count} صورة بنجاح",
+        "batchSelectRequired": "يُرجى تحديد صورة واحدة على الأقل لهذه العملية",
+        "noStorageKey": "تعذرت المعالجة: معلومات التخزين مفقودة",
+        "batchNoStorageKey": "{count} صورة تفتقد معلومات التخزين ولا يمكن معالجتها",
+        "batchNoUrl": "لا توجد صور لديها روابط تنزيل متاحة",
+        "batchPartialUrl": "{count} فقط من أصل {total} صورة لديها روابط تنزيل متاحة",
+        "downloadStarted": "بدأ التنزيل",
+        "downloadingCount": "جارٍ تنزيل {count} ملف...",
+        "batchDownloadSuccess": "اكتمل التنزيل الجماعي بنجاح",
+        "batchDownloadFailed": "فشل التنزيل الجماعي",
+        "batchDownloadPartial": "اكتمل التنزيل الجماعي مع بعض الإخفاقات",
+        "downloadedCount": "تم تنزيل {count} ملف",
+        "downloadFailedCount": "تعذر تنزيل {count} ملف",
+        "downloadPartialCount": "تم تنزيل {success} ملف، وفشل {failed}",
+        "warning": "تحذير",
+        "error": "حدث خطأ",
+        "deleteFailed": "تعذر حذف الصورة",
+        "batchDeleteFailed": "فشل الحذف الجماعي",
+        "batchReprocessFailed": "فشلت إعادة المعالجة الجماعية",
+        "reprocessFailed": "تعذرت إعادة معالجة الصورة",
+        "livePhotoNotFound": "ليست صورة حية",
+        "livePhotoLoadError": "تعذر تحميل معلومات الصورة الحية",
+        "metadataUpdateSuccess": "تم تحديث البيانات الوصفية للصورة",
+        "metadataUpdateFailed": "تعذر تحديث البيانات الوصفية للصورة",
+        "photoNotFound": "الصورة غير موجودة",
+        "photoFileMissing": "ملف الصورة مفقود",
+        "noChangesProvided": "لا توجد تغييرات لتطبيقها",
+        "queueUnavailable": "قائمة المهام غير متاحة",
+        "reverseGeocodeQueued": "تمت إضافة مهمة الترميز الجغرافي العكسي إلى القائمة",
+        "reverseGeocodeFailed": "تعذرت إضافة الترميز الجغرافي العكسي إلى القائمة",
+        "eraseLocationQueued": "تمت إضافة مهمة مسح معلومات الموقع إلى القائمة",
+        "eraseLocationFailed": "تعذرت إضافة مهمة مسح معلومات الموقع إلى القائمة",
+        "batchEraseLocationQueued": "تمت إضافة {count} مهمة مسح موقع إلى القائمة",
+        "batchEraseLocationFailed": "تعذرت إضافة مهام مسح الموقع الجماعية إلى القائمة",
+        "taskSubmitFailed": "تعذر إرسال المهمة",
+        "taskStatusCheckFailed": "تعذر التحقق من حالة المهمة",
+        "uploadFailed": "فشل الرفع"
+      },
+      "errors": {
+        "noSelection": "يُرجى اختيار صور للرفع",
+        "fileValidationFailed": "فشل التحقق من الملف",
+        "allFilesValidationFailed": "فشل التحقق من جميع الملفات",
+        "allFilesTooLarge": "كل الملفات المحددة ({count}) تتجاوز الحد الأقصى للحجم ({maxSize} ميغابايت).",
+        "filesTooLargeSkipped": "تم تخطي {count} ملف يتجاوز الحد ({maxSize} ميغابايت). وستكمل بقية الملفات الرفع.",
+        "filesUnsupportedSkipped": "تم تخطي {count} ملف بصيغة غير مدعومة. وستكمل بقية الملفات الرفع.",
+        "unsupportedFormat": "صيغة ملف غير مدعومة: {type}. يُرجى اختيار صور JPEG أو PNG أو HEIC أو JPEG XL، أو فيديوهات صور حية بصيغة MOV.",
+        "fileTooLarge": "الملف كبير جدًا: {size} ميغابايت. الحد الأقصى المدعوم: {maxSize} ميغابايت.",
+        "uploadFailed": "فشل الرفع",
+        "uploadNetworkError": "فشل الاتصال بالشبكة أو خطأ CORS. يُرجى التحقق من الشبكة وإعدادات التخزين.",
+        "uploadCorsError": "فشل طلب CORS. يُرجى التحقق من إعدادات CORS للتخزين.",
+        "uploadUnauthorized": "غير مصرح به. يُرجى تسجيل الدخول مرة أخرى.",
+        "taskSubmitFailed": "تعذر إرسال مهمة المعالجة",
+        "taskStatusCheckFailed": "تعذر التحقق من حالة المهمة. يُرجى تحديث الصفحة والمحاولة مرة أخرى."
+      },
+      "processing": {
+        "preparing": "جارٍ التحضير",
+        "uploading": "جارٍ الرفع",
+        "processing": "جارٍ المعالجة",
+        "completed": "مكتمل",
+        "error": "خطأ",
+        "skipped": "متخطى",
+        "blocked": "محظور"
+      },
+      "uploadQueue": {
+        "clearCompleted": "مسح المهام المكتملة",
+        "clearAll": "مسح كل المهام",
+        "taskCleared": "تم مسح المهام المكتملة",
+        "allTasksCleared": "تم مسح كل مهام الرفع",
+        "tasksCleared": "تم مسح {count} مهمة"
+      },
+      "editModal": {
+        "title": "تعديل تفاصيل الصورة",
+        "description": "حدّث العنوان والوصف والوسوم ومكان التصوير.",
+        "fields": {
+          "title": "العنوان",
+          "description": "الوصف",
+          "tags": "الوسوم",
+          "tagsHint": "اضغط Enter لإضافة كل وسم.",
+          "location": "الموقع",
+          "locationHint": "انقر على الخريطة لتحديد مكان التصوير.",
+          "clearLocation": "مسح معلومات الموقع",
+          "coordinates": "الإحداثيات",
+          "noLocation": "لم يتم تحديد موقع",
+          "rating": "التقييم",
+          "ratingHint": "انقر على النجوم لتحديد تقييم الصورة (من 0 إلى 5 نجوم).",
+          "noRating": "بدون تقييم"
+        },
+        "actions": {
+          "cancel": "إلغاء",
+          "save": "حفظ التغييرات"
+        }
+      },
+      "uploadQueueItem": {
+        "status": {
+          "waiting": "في الانتظار",
+          "preparing": "جارٍ التحضير",
+          "uploading": "جارٍ الرفع {0}%",
+          "finalizing": "جارٍ الحفظ في التخزين",
+          "pendingProcessing": "في انتظار المعالجة",
+          "completed": "مكتمل",
+          "error": "خطأ",
+          "skipped": "متخطى",
+          "blocked": "محظور",
+          "unknown": "غير معروف"
+        },
+        "stage": {
+          "preprocessing": "المعالجة المسبقة",
+          "metadata": "استخراج البيانات الوصفية",
+          "thumbnail": "إنشاء المصغّرة",
+          "exif": "معالجة EXIF",
+          "reverseGeocoding": "الترميز الجغرافي العكسي",
+          "livePhoto": "كشف الصورة الحية"
+        },
+        "actions": {
+          "abort": "إلغاء",
+          "clear": "مسح"
+        },
+        "progress": {
+          "upload": "تقدم الرفع",
+          "remainingTime": "الوقت المتبقي: {0}",
+          "processing": "حالة المعالجة"
+        },
+        "alerts": {
+          "longProcessing": "قد تستغرق الملفات الكبيرة وقتًا أطول في المعالجة، وهذا متوقع.",
+          "success": "تم رفع الملف ومعالجته بنجاح"
+        }
+      },
+      "uploadQueuePanel": {
+        "title": "قائمة رفع الملفات",
+        "stats": {
+          "waiting": "في الانتظار",
+          "active": "قيد التنفيذ",
+          "completed": "مكتمل",
+          "error": "فشل",
+          "skipped": "متخطى",
+          "blocked": "محظور"
+        },
+        "actions": {
+          "clearCompleted": "مسح المكتملة",
+          "clearAll": "مسح الكل",
+          "goToQueue": "القائمة"
+        }
+      },
+      "previewTitle": "معاينة الصورة",
+      "addToAlbum": {
+        "title": "إضافة صور إلى ألبوم",
+        "description": "أضف {photos} إلى ألبوم موجود.",
+        "albumLabel": "الألبوم",
+        "cancel": "إلغاء",
+        "confirm": "إضافة الصور",
+        "success": "تم تحديث الألبوم",
+        "noChanges": "لا توجد تغييرات",
+        "result": "أُضيف {added} · موجودة بالفعل في الألبوم {alreadyPresent}",
+        "missing": "{count} غير متاحة",
+        "allAlreadyPresent": "كل الصور المحددة موجودة بالفعل في هذا الألبوم.",
+        "error": "تعذرت إضافة الصور إلى الألبوم",
+        "partialError": "فشل الطلب بعد {processed}. أعد المحاولة بأمان؛ ستُتخطى الملفات المكررة."
+      }
+    },
+    "albums": {
+      "title": "إدارة الألبومات",
+      "subtitle": "أنشئ ألبومات صورك وأدرها",
+      "createButton": "إنشاء ألبوم",
+      "noAlbums": "لا توجد ألبومات بعد",
+      "noAlbumsTip": "أنشئ ألبومك الأول لتنظيم صورك",
+      "form": {
+        "title": "العنوان",
+        "titlePlaceholder": "أدخل عنوان الألبوم",
+        "titleRequired": "يُرجى إدخال عنوان الألبوم",
+        "slug": "رابط URL",
+        "slugPlaceholder": "اتركه فارغًا ليُشتق من العنوان",
+        "slugHint": "امسح هذا الحقل ليُشتق من العنوان. تغييره يعيد توجيه الروابط القديمة.",
+        "slugCurrent": "الرابط الحالي",
+        "slugInvalid": "استخدم أحرفًا لاتينية صغيرة وأرقامًا وشرطات مفردة (حتى 80 حرفًا). لا يمكن أن يتكون الرابط من أرقام فقط.",
+        "slugConflict": "رابط هذا الألبوم مستخدم أو كان مستخدمًا سابقًا. اختر رابطًا مختلفًا.",
+        "description": "الوصف",
+        "descriptionPlaceholder": "أدخل وصف الألبوم (اختياري)",
+        "coverPhoto": "غلاف الألبوم",
+        "addCoverPhoto": "إضافة صورة الغلاف",
+        "selectPhotos": "اختيار الصور",
+        "editPhotos": "تعديل اختيار الصور",
+        "selectedCount": "تم تحديد {count} صورة",
+        "clearAll": "مسح الكل",
+        "isHidden": "إخفاء الألبوم",
+        "isHiddenHint": "الصور في الألبومات المخفية لا تظهر في الصفحة الرئيسية",
+        "passwordProtection": "الحماية بكلمة مرور",
+        "passwordProtectionHint": "ستُطلب كلمة مرور للوصول إلى هذا الألبوم",
+        "password": "كلمة المرور",
+        "passwordPlaceholder": "أدخل كلمة مرور",
+        "passwordKeepHint": "اتركه فارغًا للإبقاء على كلمة المرور الحالية",
+        "passwordLengthHint": "يجب أن تكون بين {min} و{max} حرفًا",
+        "passwordRequired": "يُرجى إدخال كلمة مرور",
+        "passwordTooShort": "يجب أن تكون كلمة المرور {min} أحرف على الأقل",
+        "passwordTooLong": "يجب ألا تتجاوز كلمة المرور {max} حرفًا",
+        "movePhotoUp": "نقل الصورة لأعلى",
+        "movePhotoDown": "نقل الصورة لأسفل",
+        "removePhoto": "إزالة الصورة"
+      },
+      "table": {
+        "columns": {
+          "cover": "الغلاف",
+          "title": "العنوان",
+          "description": "الوصف",
+          "photoCount": "الصور",
+          "createdAt": "تاريخ الإنشاء",
+          "actions": "الإجراءات"
+        }
+      },
+      "modal": {
+        "selectPhotos": "اختيار الصور",
+        "totalPhotos": "إجمالي {count} صورة",
+        "selectedPhotos": "تم تحديد {count} صورة",
+        "searchPlaceholder": "ابحث في الصور...",
+        "searchResults": "النتائج: {current} / {total}",
+        "selectAll": "تحديد الكل",
+        "setCover": "تعيين كغلاف",
+        "noPhotos": "لا توجد صور",
+        "noResults": "لم يتم العثور على صور مطابقة",
+        "tryOtherKeywords": "جرّب كلمات مفتاحية أخرى",
+        "confirm": "تأكيد ({count})",
+        "selectedInfo": "المحدد:",
+        "coverSetInfo": "تم تعيين الغلاف"
+      },
+      "slideover": {
+        "create": {
+          "title": "إنشاء ألبوم",
+          "description": "أنشئ ألبومًا جديدًا لتنظيم صورك"
+        },
+        "edit": {
+          "title": "تعديل الألبوم",
+          "description": "عدّل معلومات الألبوم وصوره"
+        },
+        "submitCreate": "إنشاء",
+        "submitEdit": "حفظ",
+        "cancel": "إلغاء"
+      },
+      "delete": {
+        "title": "حذف الألبوم",
+        "message": "هل أنت متأكد أنك تريد حذف الألبوم «{title}»؟ حذف الألبوم لن يحذف الصور داخله، بل الألبوم فقط.",
+        "cancel": "إلغاء",
+        "confirm": "تأكيد الحذف"
+      },
+      "messages": {
+        "createSuccess": "تم إنشاء الألبوم بنجاح",
+        "updateSuccess": "تم تحديث الألبوم بنجاح",
+        "deleteSuccess": "تم حذف الألبوم بنجاح",
+        "createError": "تعذر إنشاء الألبوم",
+        "updateError": "تعذر تحديث الألبوم",
+        "deleteError": "تعذر حذف الألبوم",
+        "loadError": "تعذر تحميل الألبومات",
+        "loadDetailError": "تعذر تحميل تفاصيل الألبوم",
+        "loadPhotosError": "تعذر تحميل الصور",
+        "reorderError": "تعذر إعادة ترتيب الألبومات"
+      },
+      "photoCount": "{count} صورة",
+      "actions": {
+        "moveUp": "نقل لأعلى",
+        "moveDown": "نقل لأسفل",
+        "uploadToAlbum": "الرفع إلى «{title}»"
+      }
+    },
+    "overview": {
+      "title": "نظرة عامة",
+      "indicator": {
+        "totalPhotos": "إجمالي الصور",
+        "thisMonth": "جديد هذا الشهر",
+        "queueStatus": {
+          "title": "حالة القائمة",
+          "processing": "جارٍ المعالجة",
+          "pending": "خامل"
+        },
+        "storageUsage": "استخدام التخزين"
+      },
+      "section": {
+        "runtimeInfo": {
+          "title": "معلومات التشغيل",
+          "version": "الإصدار",
+          "uptime": "مدة التشغيل",
+          "environment": "البيئة",
+          "lastUpdate": "آخر تحديث",
+          "systems": {
+            "windows": "Microsoft Windows",
+            "windows10": "Microsoft Windows 10",
+            "windows11": "Microsoft Windows 11",
+            "ubuntu": "Ubuntu",
+            "debian": "Debian",
+            "centos": "CentOS",
+            "redhat": "Red Hat Enterprise Linux",
+            "fedora": "Fedora",
+            "arch": "Arch Linux",
+            "alpine": "Alpine Linux",
+            "opensuse": "openSUSE",
+            "macos": "macOS",
+            "docker": "حاوية Docker",
+            "unknown": "نظام غير معروف"
+          }
+        },
+        "memory": {
+          "title": "استخدام الذاكرة"
+        },
+        "queue": {
+          "title": "حالة النظام",
+          "activeWorkers": "العمال النشطون",
+          "totalWorkers": "إجمالي العمال",
+          "totalProcessed": "تمت معالجتها",
+          "totalFailed": "عدد الإخفاقات",
+          "avgSuccessRate": "نسبة النجاح",
+          "pending": "في الانتظار",
+          "workers": "العمال",
+          "states": {
+            "unknown": "غير معروف",
+            "stopped": "متوقف",
+            "processing": "جارٍ المعالجة",
+            "attention": "يحتاج إلى انتباه",
+            "idle": "خامل"
+          },
+          "stoppedNotice": "{count} مهمة في الانتظار بينما العمال متوقفون.",
+          "waitNotice": "أقدم مهمة تنتظر منذ {minutes} دقيقة.",
+          "failedNotice": "{count} مهمة فاشلة تحتاج إلى مراجعة.",
+          "debug": {
+            "label": "معاينة تجريبية",
+            "scenarios": {
+              "empty": "لا توجد مهام",
+              "processing": "جارٍ المعالجة",
+              "backlog": "مهام متراكمة",
+              "stopped": "متوقف",
+              "failures": "إخفاقات",
+              "allFailed": "كلها فاشلة"
+            }
+          }
+        },
+        "recentActivity": {
+          "title": "النشاط الأخير",
+          "viewQueue": "القائمة",
+          "empty": "لا توجد مهام حديثة بعد."
+        }
+      },
+      "shareSite": {
+        "button": "شارك موقعك"
+      },
+      "memoryUnavailable": "معلومات الذاكرة غير متاحة"
+    },
+    "queue": {
+      "title": "إدارة المهام",
+      "indicator": {
+        "pending": "في الانتظار",
+        "processing": "جارٍ المعالجة",
+        "completed": "مكتملة",
+        "failed": "فاشلة"
+      },
+      "actions": {
+        "refresh": "تحديث البيانات",
+        "clearCompleted": "مسح المكتملة",
+        "clearFailed": "مسح الفاشلة",
+        "clearAll": "مسح الكل",
+        "retrySelected": "إعادة محاولة المحدد",
+        "moreActions": "خيارات أخرى",
+        "retryAll": "إعادة محاولة كل الفاشلة",
+        "clearNonActive": "مسح غير النشطة"
+      },
+      "table": {
+        "id": "معرّف المهمة",
+        "type": "النوع",
+        "status": "الحالة",
+        "attempts": "المحاولات",
+        "priority": "الأولوية",
+        "stage": "المرحلة",
+        "error": "خطأ",
+        "errorMessage": "رسالة الخطأ",
+        "createdAt": "أُنشئت في",
+        "completedAt": "اكتملت في",
+        "actions": "الإجراءات",
+        "expandAria": "توسيع",
+        "detail": {
+          "photoId": "معرّف الصورة",
+          "payload": "الحمولة"
+        }
+      },
+      "status": {
+        "pending": "في الانتظار",
+        "in-stages": "جارٍ المعالجة",
+        "completed": "مكتملة",
+        "failed": "فاشلة"
+      },
+      "types": {
+        "photo": "معالجة الصور",
+        "live-photo-video": "فيديو الصورة الحية",
+        "photo-reverse-geocoding": "الترميز الجغرافي العكسي للصور",
+        "photo-erase-location": "مسح موقع الصور",
+        "location-migration": "ترحيل صيغة المواقع"
+      },
+      "stages": {
+        "preprocessing": "المعالجة المسبقة",
+        "metadata": "البيانات الوصفية",
+        "thumbnail": "المصغّرة",
+        "exif": "معالجة EXIF",
+        "motion-photo": "معالجة الصورة المتحركة",
+        "reverse-geocoding": "الترميز الجغرافي",
+        "live-photo": "معالجة الصورة الحية",
+        "location-erase": "مسح الموقع"
+      },
+      "buttons": {
+        "retry": "إعادة المحاولة",
+        "delete": "حذف"
+      },
+      "messages": {
+        "noTasks": "لم يتم العثور على مهام",
+        "retrySuccess": "تمت إعادة محاولة المهمة بنجاح",
+        "retryFailed": "تعذرت إعادة محاولة المهمة",
+        "deleteSuccess": "تم حذف المهمة بنجاح",
+        "batchRetrySuccess": "تمت إعادة المحاولة الجماعية بنجاح",
+        "clearSuccess": "تم مسح المكتملة",
+        "operationFailed": "فشلت العملية",
+        "clearSuccessDescription": "تم مسح {count} مهمة",
+        "clearFailed": "تعذر مسح المهام",
+        "batchRetrySuccessDescription": "تمت إعادة محاولة {count} مهمة",
+        "batchRetryFailed": "فشلت إعادة المحاولة الجماعية",
+        "deleteFailed": "تعذر حذف المهمة"
+      },
+      "filters": {
+        "all": "الكل",
+        "status": "تصفية حسب الحالة",
+        "type": "تصفية حسب النوع"
+      },
+      "taskListTitle": "قائمة المهام"
+    },
+    "logs": {
+      "connectionStatus": {
+        "idle": "غير متصل",
+        "connecting": "جارٍ الاتصال...",
+        "loadingHistory": "جارٍ تحميل السجل...",
+        "live": "مباشر",
+        "error": "خطأ في الاتصال"
+      },
+      "search": {
+        "placeholder": "ابحث في محتوى السجل...",
+        "clearAriaLabel": "مسح حقل البحث"
+      },
+      "filter": {
+        "levelPlaceholder": "تصفية المستوى",
+        "tagPlaceholder": "تصفية الوسم"
+      },
+      "loadedCount": "تم تحميل {count} سجلًا",
+      "matchedCount": "{count} نتيجة مطابقة",
+      "errorCount": "أخطاء {count}",
+      "warningCount": "تحذيرات {count}",
+      "timeRange": "النطاق الزمني: {start} – {end}",
+      "empty": {
+        "waiting": "في انتظار بيانات السجل...",
+        "noMatch": "لا توجد إدخالات سجل مطابقة"
+      }
+    },
+    "access": {
+      "pleaseLogin": "يُرجى تسجيل الدخول لعرض لوحة التحكم",
+      "noAccess": "عذرًا، ليس لديك صلاحية الوصول إلى هذه الصفحة."
+    },
+    "nav": {
+      "documentation": "التوثيق",
+      "viewGallery": "عرض المعرض"
+    },
+    "locationMigration": {
+      "title": "تحديث معلومات المواقع المخزنة",
+      "description": "تغيّرت صيغة تخزين مواقع الصور. يجب إعادة جلب تفاصيل المناطق الإدارية لـ{count} صورة. هل تريد الترحيل الآن؟ يمكنك متابعة التقدم في إدارة المهام بعد التأكيد.",
+      "confirm": "تأكيد الترحيل",
+      "cancel": "إلغاء",
+      "error": "تعذرت إضافة الترحيل إلى القائمة. يُرجى المحاولة مرة أخرى.",
+      "queued": "تمت إضافة مهمة الترحيل إلى القائمة. تابع تقدمها في قائمة المهام."
+    }
+  },
+  "settings": {
+    "app": {
+      "socialLinks": {
+        "title": "الحسابات الاجتماعية",
+        "description": "أضف حتى {max} روابط HTTPS لعرضها في ترويسة الصفحة الرئيسية.",
+        "slot": "رابط اجتماعي {number}",
+        "placeholder": "https://example.com/your-profile",
+        "clear": "مسح الرابط الاجتماعي {number}",
+        "visit": "زيارة {platform}",
+        "shape": "بيانات الروابط الاجتماعية غير صالحة",
+        "limit": "أضف ما لا يزيد على {max} روابط",
+        "invalid": "أدخل رابط HTTPS صالحًا",
+        "duplicate": "هذا الرابط مضاف بالفعل"
+      },
+      "title": {
+        "label": "اسم الموقع",
+        "description": "عنوان هذا الموقع"
+      },
+      "slogan": {
+        "label": "الشعار",
+        "description": "شعار الموقع",
+        "help": "الشعار المعروض أسفل العنوان في الصفحة الرئيسية"
+      },
+      "author": {
+        "label": "المالك",
+        "description": "اسم مالك الموقع"
+      },
+      "avatarUrl": {
+        "label": "الصورة الرمزية",
+        "description": "ارفع صورة أو ضع رابطًا للصورة الرمزية للمالك",
+        "help": "تظهر الصورة الرمزية في صفحة التحميل والصفحة الرئيسية",
+        "upload": "رفع",
+        "replace": "استبدال",
+        "remove": "إزالة",
+        "uploadSuccess": "تم تحديث الصورة الرمزية",
+        "uploadFailed": "تعذر رفع الصورة الرمزية",
+        "removeSuccess": "تمت إزالة الصورة الرمزية",
+        "removeFailed": "تعذرت إزالة الصورة الرمزية",
+        "invalidType": "يُرجى اختيار صورة PNG أو JPEG أو WebP أو GIF",
+        "tooLarge": "يجب أن تكون الصورة أصغر من {size} ميغابايت"
+      },
+      "homeView": {
+        "label": "الصفحة الرئيسية",
+        "description": "اختر ما يراه الزوار في جذر الموقع",
+        "photos": "جدار الصور",
+        "albums": "الألبومات"
+      },
+      "reactionsEnabled": {
+        "label": "تفعيل التفاعلات",
+        "description": "اسمح للزوار بالتفاعل مع الصور",
+        "help": "إيقاف هذا الخيار يخفي أدوات التفاعل ويمنع التفاعلات الجديدة دون حذف بيانات التفاعلات الحالية."
+      },
+      "appearance": {
+        "theme": {
+          "label": "السمة",
+          "description": "اختر سمة التطبيق",
+          "help": "يمكن للمستخدمين تجاوز هذا الإعداد في متصفحاتهم",
+          "light": "فاتحة",
+          "dark": "داكنة",
+          "system": "النظام"
+        },
+        "homeHeaderLayout": {
+          "label": "تخطيط ترويسة الصفحة الرئيسية",
+          "description": "اختر طريقة ظهور الترويسة أعلى جدار صور الصفحة الرئيسية",
+          "embedded": "مدمجة في جدار الصور",
+          "fixed": "ثابتة في الأعلى"
+        }
+      },
+      "upload": {
+        "maxFileSize": {
+          "label": "أقصى حجم لملف الرفع",
+          "description": "أقصى حجم للملف الواحد المرفوع (ميغابايت)",
+          "help": "يُطبَّق فورًا على جميع المستخدمين"
+        }
+      }
+    },
+    "system": {
+      "sections": {
+        "thirdPartyLogin": "تسجيل الدخول عبر طرف ثالث",
+        "fileProcessing": "معالجة الملفات",
+        "debugSettings": "إعدادات التصحيح"
+      },
+      "upload": {
+        "duplicateCheck": {
+          "enabled": {
+            "label": "كشف الملفات المكررة عند الرفع",
+            "description": "كشف الصور المكررة حسب اسم الملف وتطبيق السياسة المحددة",
+            "help": "عند التعطيل يُتخطى الفحص المسبق للتكرار وتكمل الملفات المتشابهة في الاسم الرفع"
+          },
+          "mode": {
+            "label": "وضع معالجة الملفات المكررة",
+            "description": "طريقة التعامل مع الملفات المكتشفة كمكررة",
+            "help": "يعمل فقط عند تفعيل كشف التكرار",
+            "options": {
+              "skip": "تخطي",
+              "warn": "تحذير واستبدال",
+              "block": "حظر الرفع"
+            }
+          }
+        }
+      },
+      "webglImageViewerDebug": {
+        "label": "وضع تصحيح عارض صور WebGL",
+        "description": "التحكم في إظهار عارض صور WebGL لمعلومات التصحيح في بيئة الإنتاج",
+        "help": "عند التفعيل يمكن للمستخدمين المسجلين عرض لوحة تصحيح WebGL في أي بيئة؛ وعند التعطيل تظهر معلومات التصحيح في بيئة التطوير فقط"
+      },
+      "auth": {
+        "github": {
+          "enabled": {
+            "label": "تفعيل تسجيل الدخول عبر GitHub",
+            "description": "هل يُفعَّل تسجيل الدخول عبر GitHub OAuth"
+          },
+          "clientId": {
+            "label": "معرّف عميل GitHub",
+            "description": "معرّف العميل لتطبيق GitHub OAuth الخاص بك"
+          },
+          "clientSecret": {
+            "label": "سر عميل GitHub",
+            "description": "سر العميل لتطبيق GitHub OAuth الخاص بك"
+          }
+        }
+      },
+      "sectionDescription": "اضبط معاملات سلوك النظام. ستؤثر التغييرات هنا على الرفع وسلوك الخدمة على مستوى الموقع بالكامل.",
+      "queue": {
+        "workerCount": {
+          "label": "تزامن القائمة",
+          "description": "عدد مهام القائمة التي تُعالَج في الوقت نفسه.",
+          "help": "من 1 إلى 8، والافتراضي 5. تُطبَّق التغييرات فورًا. القيم الأقل تستهلك موارد أقل؛ والمهام الجارية تكتمل عند تقليل التزامن."
+        }
+      }
+    },
+    "map": {
+      "provider": {
+        "label": "مزوّد الخرائط",
+        "description": "اختر مزوّد خدمة الخرائط"
+      },
+      "mapbox": {
+        "token": {
+          "label": "رمز Mapbox",
+          "description": "رمز وصول Mapbox API",
+          "help": "يُفضَّل استخدام رمز بدون قيود النطاقات"
+        },
+        "style": {
+          "label": "نمط Mapbox",
+          "description": "رابط نمط خريطة Mapbox"
+        }
+      },
+      "maplibre": {
+        "token": {
+          "label": "رمز MapTiler",
+          "description": "رمز وصول MapTiler API",
+          "help": "يستخدم MapLibre افتراضيًا مزوّد الخرائط المجاني MapTiler"
+        },
+        "style": {
+          "label": "نمط MapLibre",
+          "description": "رابط نمط خريطة MapLibre"
+        }
+      },
+      "sectionDescription": "اضبط عرض الخرائط وخدمات الترميز الجغرافي. يؤثر مزوّد الخرائط على أنماط الخريطة وبيانات الوصول."
+    },
+    "location": {
+      "language": {
+        "label": "لغة المواقع",
+        "description": "لغة أسماء المواقع في الترميز الجغرافي",
+        "help": "اختر لغة الترميز الجغرافي العكسي لمواقع الصور. الافتراضي هو الإنجليزية."
+      },
+      "mapbox": {
+        "token": {
+          "label": "رمز Mapbox",
+          "description": "رمز وصول Mapbox API",
+          "help": "عند تهيئته سيحل محل Nominatim كخدمة للمواقع"
+        }
+      },
+      "nominatim": {
+        "baseUrl": {
+          "label": "عنوان Nominatim الأساسي",
+          "description": "العنوان الأساسي لواجهة الترميز الجغرافي العكسي في Nominatim",
+          "help": "اتركه فارغًا لاستخدام خدمة Nominatim العامة افتراضيًا"
+        }
+      },
+      "levels": {
+        "country": "الدولة / الإقليم",
+        "region": "المحافظة / الولاية",
+        "subregion": "منطقة إدارية وسيطة",
+        "city": "المدينة / التجمع السكني",
+        "district": "حي المدينة",
+        "locality": "المنطقة المحلية",
+        "neighborhood": "الحي"
+      },
+      "preferredLevel": {
+        "label": "مستوى الموقع المفضل",
+        "description": "اختر الموقع المعروض على الصور والخرائط. تظل مرشحات المدن تستخدم المدن."
+      },
+      "fallbackOrder": {
+        "label": "ترتيب المواقع الاحتياطي",
+        "description": "إذا كان المستوى المفضل مفقودًا، فجرّب هذه الحقول بالترتيب.",
+        "help": "حقول مفصولة بفواصل: city, subregion, region, country, district, locality, neighborhood. مثال: city,subregion,region,country"
+      }
+    },
+    "privacy": {
+      "upload": {
+        "autoEraseLocation": {
+          "label": "مسح معلومات الموقع تلقائيًا عند الرفع",
+          "description": "إزالة بيانات GPS من EXIF ومسح حقول الموقع الجغرافي تلقائيًا أثناء معالجة الصور المرفوعة",
+          "help": "عند التفعيل يعمل مسح الموقع بشكل غير متزامن في قائمة المعالجة"
+        }
+      },
+      "sectionDescription": "أدر سياسات خصوصية البيانات لرفع الصور. يُنصح بتفعيل إزالة بيانات الموقع في المواقع العامة."
+    },
+    "storage": {
+      "name": {
+        "label": "اسم المزوّد",
+        "description": "اسم إعداد مزوّد التخزين"
+      },
+      "provider": {
+        "label": "مزوّد التخزين",
+        "description": "اختر مزوّد خدمة التخزين",
+        "options": {
+          "local": {
+            "label": "تخزين محلي",
+            "description": "خزّن الصور مباشرة على نظام ملفات الخادم."
+          },
+          "s3": {
+            "label": "متوافق مع S3",
+            "description": "استخدم AWS S3 أو Cloudflare R2 أو خدمات أخرى متوافقة مع S3."
+          },
+          "openlist": {
+            "label": "OpenList",
+            "description": "اتصل بنسخة Alist أو OpenList للتخزين."
+          }
+        }
+      },
+      "s3": {
+        "bucket": {
+          "label": "اسم الـ bucket",
+          "description": "اسم bucket S3 لتخزين الصور"
+        },
+        "region": {
+          "label": "المنطقة",
+          "description": "منطقة AWS الخاصة بـ bucket S3"
+        },
+        "endpoint": {
+          "label": "نقطة نهاية S3",
+          "description": "رابط نقطة نهاية مخصص متوافق مع S3 (مثل MinIO)"
+        },
+        "prefix": {
+          "label": "بادئة التخزين",
+          "description": "مسار البادئة للعناصر داخل الـ bucket"
+        },
+        "cdnUrl": {
+          "label": "رابط CDN",
+          "description": "رابط CDN مخصص للوصول إلى الصور"
+        },
+        "accessKeyId": {
+          "label": "معرّف مفتاح الوصول",
+          "description": "معرّف مفتاح الوصول في AWS أو ما يعادله"
+        },
+        "secretAccessKey": {
+          "label": "مفتاح الوصول السري",
+          "description": "مفتاح الوصول السري في AWS أو ما يعادله"
+        },
+        "forcePathStyle": {
+          "label": "فرض نمط المسار",
+          "description": "استخدام روابط بنمط المسار بدلًا من نمط المضيف الافتراضي"
+        },
+        "maxKeys": {
+          "label": "أقصى عدد مفاتيح",
+          "description": "أقصى عدد مفاتيح يُجلب في كل طلب"
+        }
+      },
+      "local": {
+        "basePath": {
+          "label": "مسار التخزين الأساسي",
+          "description": "مسار نظام الملفات المحلي لتخزين الصور"
+        },
+        "baseUrl": {
+          "label": "الرابط الأساسي",
+          "description": "الرابط العام الأساسي للوصول إلى الصور المخزنة"
+        },
+        "prefix": {
+          "label": "بادئة التخزين",
+          "description": "مسار البادئة لتنظيم الصور في التخزين"
+        }
+      },
+      "openlist": {
+        "baseUrl": {
+          "label": "الرابط الأساسي لـ OpenList",
+          "description": "الرابط الأساسي لخادم OpenList"
+        },
+        "rootPath": {
+          "label": "المسار الجذري",
+          "description": "المسار الجذري لتخزين الصور في OpenList"
+        },
+        "token": {
+          "label": "رمز المصادقة",
+          "description": "رمز مصادقة واجهة OpenList API"
+        },
+        "cdnUrl": {
+          "label": "رابط CDN",
+          "description": "رابط CDN مخصص للوصول إلى الصور"
+        }
+      },
+      "sectionDescription": "أدر وجهات التخزين. تسري التغييرات المحفوظة على الإعداد النشط فورًا.",
+      "listDescription": "عدّل إعدادًا أو اجعله الافتراضي مباشرة من هذه القائمة.",
+      "active": "نشط",
+      "editActiveHint": "تسري التغييرات على هذا الإعداد النشط عند الحفظ.",
+      "advancedSettings": "إعدادات متقدمة",
+      "moreActions": "خيارات أخرى لـ{name}",
+      "empty": {
+        "title": "لا يوجد تخزين مهيأ",
+        "description": "أضف إعداد تخزين لبدء رفع الصور. يصبح الإعداد الأول هو الافتراضي تلقائيًا."
+      },
+      "discard": {
+        "title": "تجاهل التغييرات غير المحفوظة؟",
+        "description": "لم تُحفظ تغييراتك. تجاهلها لمغادرة هذا المحرر."
+      },
+      "table": {
+        "columns": {
+          "name": "اسم التخزين",
+          "type": "نوع التخزين",
+          "actions": "الإجراءات"
+        }
+      },
+      "messages": {
+        "saved": "تم حفظ الإعدادات",
+        "saveError": "خطأ في حفظ الإعدادات",
+        "created": "تم إنشاء مخطط التخزين",
+        "createError": "خطأ في إنشاء مخطط التخزين",
+        "deleted": "تم حذف مخطط التخزين",
+        "deleteError": "تعذر حذف مخطط التخزين",
+        "updated": "تم تحديث مخطط التخزين",
+        "updateError": "تعذر تحديث مخطط التخزين"
+      },
+      "providers": {
+        "s3": "تخزين متوافق مع AWS S3",
+        "local": "تخزين محلي",
+        "openlist": "OpenList"
+      },
+      "sections": {
+        "currentDefault": "التخزين الافتراضي الحالي",
+        "management": "إدارة مخططات التخزين"
+      },
+      "form": {
+        "namePlaceholder": "مثال: تخزين الصور",
+        "isrequired": "هذا الحقل مطلوب",
+        "schemeLabel": "مخطط التخزين",
+        "schemePlaceholder": "اختر مخطط تخزين",
+        "typeLabel": "نوع التخزين",
+        "typePlaceholder": "اختر نوع تخزين",
+        "nameLabel": "اسم التخزين"
+      },
+      "changeModal": {
+        "target": "تعيين «{name}» كتخزين افتراضي؟",
+        "title": "تغيير مخطط التخزين",
+        "alertTitle": "ملاحظة",
+        "alertDescription": "ستُخزَّن الملفات المرفوعة بعد تغيير مخطط التخزين في المخطط الجديد. ولن تُنقل الملفات الموجودة في المخطط الأصلي."
+      },
+      "deleteModal": {
+        "title": "حذف مخطط التخزين",
+        "message": "هل أنت متأكد أنك تريد حذف «{name}»؟ سيؤدي هذا إلى إزالة المخطط من ChronoFrame. ولن تُحذف الملفات المخزنة به بالفعل."
+      },
+      "slideover": {
+        "title": "إنشاء مخطط تخزين",
+        "editTitle": "تعديل مخطط التخزين"
+      },
+      "actions": {
+        "discard": "تجاهل التغييرات",
+        "keepEditing": "متابعة التعديل",
+        "retry": "إعادة المحاولة",
+        "activate": "تعيين كافتراضي",
+        "add": "إضافة تخزين",
+        "create": "إنشاء تخزين",
+        "edit": "تعديل"
+      }
+    },
+    "analytics": {
+      "sectionDescription": "أضف وسوم script مخصصة إلى رأس الصفحة وجسمها للتحليلات أو التتبع أو البيانات المنظمة. تعمل النصوص لجميع الزوار. الصق فقط شيفرة تثق بها.",
+      "headScripts": {
+        "label": "نصوص الرأس",
+        "description": "مقطع HTML يحتوي على وسوم script لإضافتها إلى رأس الصفحة.",
+        "help": "الصق وسوم script كاملة (يمكن إضافة أكثر من واحد). لـ GA وBaidu وPlausible وUmami وJSON-LD وغيرها. يعمل تكامل Matomo الحالي بشكل مستقل."
+      },
+      "bodyScripts": {
+        "label": "نصوص الجسم",
+        "description": "مقطع HTML يحتوي على وسوم script لإضافتها في أعلى جسم الصفحة.",
+        "help": "الصق وسوم script كاملة (يمكن إضافة أكثر من واحد). مناسبة للنصوص التي يجب أن تعمل بعد فتح جسم الصفحة."
+      }
+    },
+    "general": {
+      "description": "أدر معلومات الموقع الأساسية ومظهر العرض. ستؤثر التغييرات فورًا على لوحة التحكم والواجهة العامة."
+    },
+    "form": {
+      "loadFailed": "تعذر تحميل الإعدادات",
+      "saveSuccess": "تم حفظ الإعدادات",
+      "saveFailed": "تعذر حفظ الإعدادات"
+    }
+  },
+  "wizard": {
+    "admin": {
+      "username": {
+        "label": "اسم المستخدم"
+      },
+      "email": {
+        "label": "البريد الإلكتروني"
+      },
+      "password": {
+        "label": "كلمة المرور"
+      },
+      "confirmPassword": {
+        "label": "تأكيد كلمة المرور"
+      }
+    },
+    "site": {
+      "avatarUrl": {
+        "help": "تظهر الصورة الرمزية في صفحة التحميل والصفحة الرئيسية. وستتمكن أيضًا من رفع صورة بعد إعداد التخزين."
+      }
+    },
+    "map": {
+      "provider": {
+        "mapbox": {
+          "label": "Mapbox",
+          "description": "خرائط عالية الأداء مع خيارات تنسيق غنية."
+        },
+        "maplibre": {
+          "label": "MapLibre",
+          "description": "نسخة مفتوحة المصدر من Mapbox GL JS."
+        }
+      }
+    },
+    "form": {
+      "loadSchemaFailed": "تعذر تحميل مخطط المعالج"
+    }
+  },
+  "onboarding": {
+    "layout": {
+      "steps": {
+        "welcome": "مرحبًا",
+        "admin": "حساب المشرف",
+        "site": "معلومات الموقع",
+        "storage": "التخزين",
+        "map": "خدمة الخرائط",
+        "complete": "إنهاء"
+      },
+      "tips": "لا تقلق بشأن الأخطاء، يمكنك تعديلها لاحقًا من لوحة تحكم المشرف",
+      "current": "قيد التقدم",
+      "stepCounter": "الخطوة {0} من {1}",
+      "logoAlt": "شعار ChronoFrame"
+    },
+    "actions": {
+      "next": "التالي",
+      "previous": "السابق",
+      "completeSetup": "إنهاء الإعداد"
+    },
+    "welcome": {
+      "title": "مرحبًا بك في ChronoFrame",
+      "description": "اتبع المعالج لإعداد معرضك في بضع دقائق.",
+      "intro": "ChronoFrame تطبيق معرض صور شخصي متعدد الاستخدامات. قبل رفع الصور، نحتاج إلى تهيئة بعض الأساسيات:",
+      "cards": {
+        "admin": {
+          "title": "حساب المشرف",
+          "description": "يُستخدم لتسجيل الدخول إلى لوحة تحكم المشرف"
+        },
+        "site": {
+          "title": "معلومات الموقع",
+          "description": "خصّص معرضك"
+        },
+        "storage": {
+          "title": "التخزين",
+          "description": "خزّن صورك محليًا أو في السحابة"
+        },
+        "map": {
+          "title": "خدمة الخرائط",
+          "description": "اعرض المواقع وحدد أماكن التصوير"
+        }
+      },
+      "privacyNotice": "لا يجمع ChronoFrame أيًا من بياناتك.",
+      "start": "لنبدأ"
+    },
+    "admin": {
+      "title": "حساب المشرف",
+      "description": "أنشئ حساب مشرف",
+      "invalidUsername": "يجب أن يتكون اسم المستخدم من حرفين على الأقل",
+      "invalidEmail": "عنوان بريد إلكتروني غير صالح",
+      "invalidPassword": "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل",
+      "invalidConfirmPassword": "يجب أن يتكون تأكيد كلمة المرور من 6 أحرف على الأقل",
+      "passwordMismatch": "كلمة المرور وتأكيدها غير متطابقين"
+    },
+    "site": {
+      "title": "معلومات الموقع",
+      "description": "اضبط معلومات الموقع الأساسية",
+      "invalidTitle": "عنوان الموقع مطلوب",
+      "invalidAvatarUrl": "صيغة رابط الصورة الرمزية غير صالحة"
+    },
+    "storage": {
+      "title": "التخزين",
+      "description": "اختر مكان تخزين صورك",
+      "isrequired": "هذا الحقل مطلوب",
+      "invalidUrl": "صيغة الرابط غير صالحة"
+    },
+    "map": {
+      "title": "خدمة الخرائط",
+      "description": "اضبط خدمة الخرائط لعرض الكرة الأرضية والخريطة المصغرة للصور",
+      "tokenOptional": "رمز الوصول اختياري، ويمكنك إضافته لاحقًا من إعدادات الخريطة والموقع. وحتى ذلك الحين تظل الكرة الأرضية والخريطة المصغرة ومنتقي الموقع فارغة. ويعمل رابط نمط MapLibre المخصص دون رمز MapTiler."
+    },
+    "complete": {
+      "title": "أوشكنا على الانتهاء!",
+      "description": "معرض ChronoFrame جاهز للاستخدام.",
+      "body": "أكملت جميع خطوات الإعداد الأساسية. يمكنك الآن تسجيل الدخول بحساب المشرف وبدء رفع الصور.",
+      "goToDashboard": "الانتقال إلى لوحة التحكم",
+      "setupFailedTitle": "فشل الإعداد",
+      "setupFailedDescription": "تعذر إكمال الإعداد"
+    }
+  },
+  "globe": {
+    "analysis": {
+      "annotation": "تعليق معاملات التصوير",
+      "annotationDescription": "اعرض التوزيع الجغرافي حسب معاملات التصوير",
+      "mode": {
+        "none": {
+          "label": "افتراضي",
+          "description": "تعطيل التعليق"
+        },
+        "focalLength": {
+          "label": "البعد البؤري",
+          "description": "عريض / قياسي / مقرِّب"
+        },
+        "shutterSpeed": {
+          "label": "سرعة الغالق",
+          "description": "سريع / متوسط / بطيء"
+        },
+        "altitude": {
+          "label": "الارتفاع",
+          "description": "منخفض / متوسط / مرتفع"
+        }
+      },
+      "legend": {
+        "focalLength": {
+          "title": "توزيع البعد البؤري",
+          "wide": "عريض",
+          "standard": "قياسي",
+          "telephoto": "مقرِّب"
+        },
+        "shutterSpeed": {
+          "title": "توزيع سرعة الغالق",
+          "fast": "سريع",
+          "medium": "متوسط",
+          "slow": "بطيء"
+        },
+        "altitude": {
+          "title": "توزيع الارتفاع",
+          "low": "ارتفاع منخفض",
+          "medium": "ارتفاع متوسط",
+          "high": "ارتفاع مرتفع"
+        }
+      }
+    },
+    "timeline": {
+      "toggle": "تفعيل/تعطيل الخط الزمني",
+      "playPause": "تشغيل/إيقاف الخط الزمني",
+      "title": "الخط الزمني"
+    }
+  },
+  "photo": {
+    "image": {
+      "loadError": "تعذر تحميل الصورة"
+    }
+  },
+  "debug": {
+    "title": "أدوات التصحيح",
+    "open": "فتح أدوات التصحيح",
+    "info": "معلومات أساسية",
+    "route": "المسار",
+    "version": "الإصدار",
+    "viewport": "منطقة العرض",
+    "locale": "اللغة",
+    "theme": "السمة",
+    "general": "أدوات عامة",
+    "outline": "إظهار حدود العناصر",
+    "refresh": "تحديث البيانات",
+    "reload": "إعادة تحميل الصفحة",
+    "reset": "إعادة تعيين إعدادات التصحيح",
+    "page": "الصفحة الحالية",
+    "empty": "لا توجد خيارات تصحيح في هذه الصفحة.",
+    "scenario": "السيناريو",
+    "window": {
+      "maximize": "تكبير",
+      "restore": "استعادة",
+      "close": "إغلاق"
+    },
+    "viewer": {
+      "diagnostics": {
+        "zoomInfo": "معلومات التكبير",
+        "scale": "المقياس",
+        "relativeScale": "المقياس النسبي",
+        "positionInfo": "معلومات الموضع",
+        "translateX": "الإزاحة X",
+        "translateY": "الإزاحة Y",
+        "canvasInfo": "معلومات اللوحة",
+        "width": "العرض",
+        "height": "الارتفاع",
+        "devicePixelRatio": "نسبة بكسلات الجهاز",
+        "imageInfo": "معلومات الصورة",
+        "originalWidth": "العرض الأصلي",
+        "originalHeight": "الارتفاع الأصلي",
+        "tileInfo": "معلومات البلاطات",
+        "tileEnabled": "البلاطات مفعّلة",
+        "useTiles": "عرض البلاطات",
+        "totalTiles": "إجمالي البلاطات",
+        "visibleTiles": "البلاطات المرئية",
+        "tileSize": "حجم البلاطة المهيأ",
+        "webglInfo": "معلومات WebGL",
+        "maxTextureSize": "أقصى حجم للنسيج",
+        "loadingInfo": "معلومات التحميل",
+        "isLoading": "جارٍ التحميل",
+        "loadingState": "حالة التحميل",
+        "currentQuality": "الجودة الحالية",
+        "imageSrc": "مصدر الصورة",
+        "yes": "نعم",
+        "no": "لا",
+        "loadingStates": {
+          "idle": "خامل",
+          "image-loading": "جارٍ تحميل الصورة",
+          "texture-loading": "جارٍ تحميل النسيج",
+          "tile-loading": "جارٍ تحميل البلاطات",
+          "complete": "مكتمل",
+          "error": "خطأ في التحميل"
+        },
+        "qualities": {
+          "high": "عالية",
+          "medium": "متوسطة",
+          "low": "منخفضة",
+          "unknown": "غير معروفة"
+        }
+      },
+      "title": "عارض الصور",
+      "visibility": "تشخيص WebGL",
+      "system": "اتباع إعداد النظام",
+      "show": "إظهار قسري",
+      "hide": "إخفاء قسري",
+      "delay": "تأخير التحميل (مللي ثانية)",
+      "failure": "محاكاة فشل التحميل",
+      "reload": "إعادة تحميل الصورة الحالية",
+      "systemValue": "إعداد النظام",
+      "effective": "الظهور الفعلي",
+      "stage": "مرحلة التحميل",
+      "waiting": "تأخير تحميل محاكى",
+      "stages": {
+        "idle": "خامل",
+        "delay": "تأخير محاكى",
+        "image": "جارٍ تحميل الصورة",
+        "texture": "جارٍ تحميل النسيج",
+        "ready": "جاهز",
+        "error": "فشل",
+        "tile": "جارٍ تحميل البلاطات"
+      }
+    },
+    "ogImage": "صورة OG للصفحة",
+    "openOgImage": "فتح صورة OG",
+    "ogImageError": "تعذر تحميل صورة OG."
+  },
+  "tours": {
+    "controlsTitle": "جولات التعريف",
+    "reset": "إعادة تعيين كل الجولات",
+    "resetHelp": "بعد إعادة التعيين تظهر الجولات في المرة التالية التي تزور فيها كل صفحة.",
+    "saveError": "تعذر حفظ حالة الجولة. يُرجى المحاولة مرة أخرى.",
+    "next": "التالي",
+    "previous": "السابق",
+    "done": "إنهاء",
+    "skip": "تخطي الجولة",
+    "status": {
+      "pending": "في الانتظار",
+      "completed": "مكتملة",
+      "skipped": "متخطاة"
+    },
+    "dashboard": {
+      "title": "إحصاءات الصور",
+      "description": "تعرض هذه البطاقة العدد الإجمالي للصور. انقر عليها لفتح إدارة الصور. وتعرض البطاقات المجاورة الصور الجديدة هذا الشهر واستخدام التخزين."
+    },
+    "photos": {
+      "title": "إدارة الصور",
+      "description": "ارفع الصور وعدّل تفاصيلها وغيّر ظهورها. تابع معالجة الرفع من قائمة المهام."
+    },
+    "albums": {
+      "title": "إدارة الألبومات",
+      "description": "أنشئ ألبومًا هنا، وأضف اسمه ووصفه، واختر غلافًا وحماية للوصول. ثم أضف الصور."
+    },
+    "general": {
+      "title": "مظهر الموقع",
+      "description": "حدّد عنوان الموقع الظاهر في ترويسة المعرض وتبويبات المتصفح، ثم احفظ هذا القسم."
+    },
+    "storage": {
+      "title": "تخزين الصور",
+      "description": "اختر مزوّد التخزين الافتراضي للرفعات الجديدة هنا، ثم احفظ تغييراتك."
+    },
+    "map": {
+      "title": "تهيئة الخرائط",
+      "description": "اختر Mapbox أو MapLibre هنا. وتظهر حقول النمط والرمز الخاصة به أدناه."
+    },
+    "location": {
+      "title": "البحث عن المواقع",
+      "description": "اختر اللغة المستخدمة لأسماء مواقع الصور. ويُهيأ عرض الخرائط والبحث عن المواقع بشكل منفصل."
+    },
+    "privacy": {
+      "title": "خصوصية الموقع",
+      "description": "اختر ما إذا كانت عمليات الرفع تزيل معلومات الموقع تلقائيًا لحماية أماكن التقاط الصور."
+    },
+    "system": {
+      "title": "إعدادات النظام",
+      "description": "اضبط الرفع وفحص التكرار وتسجيل الدخول عبر طرف ثالث. استخدم «إعادة تعيين كل الجولات» في هذه الصفحة لإعادة تشغيل الأدلة."
+    },
+    "home": {
+      "title": "الصفحة الرئيسية لمعرضك",
+      "description": "يمكن للزوار تصفح الصور وتصفيتها وترتيبها، وفتح تفاصيل الصور، واستكشاف الألبومات والخرائط."
+    },
+    "queueDetails": {
+      "title": "متابعة المعالجة",
+      "description": "افتح قائمة المهام لمتابعة الرفعات وفحص الإخفاقات وإعادة محاولة المهام."
+    },
+    "shareSite": {
+      "title": "شارك معرضك",
+      "description": "شارك نسخة ChronoFrame التي أعددتها مع المجتمع وساعد الآخرين على اكتشاف موقعك."
+    },
+    "photoFilter": {
+      "title": "تصفية أنواع الصور",
+      "description": "بدّل بين كل الصور والصور الحية والصور الثابتة."
+    },
+    "albumActions": {
+      "title": "إدارة الألبومات الحالية",
+      "description": "أعد ترتيب الألبومات أو عدّلها أو احذفها باستخدام هذه الأزرار. يشمل تعديل الألبوم الأغلفة وحماية الوصول."
+    },
+    "avatar": {
+      "title": "الصورة الرمزية للموقع",
+      "description": "ارفع الصورة الرمزية الظاهرة في ترويسة المعرض أو استبدلها."
+    },
+    "appearance": {
+      "title": "اختيار المظهر",
+      "description": "اختر سمة فاتحة أو داكنة أو حسب النظام هنا."
+    },
+    "saveSettings": {
+      "title": "حفظ الإعدادات",
+      "description": "احفظ التغييرات بالزر الخاص بهذا القسم. ويظل معطّلًا حتى تتغير الإعدادات."
+    },
+    "storageAdd": {
+      "title": "إضافة تخزين",
+      "description": "أضف مزوّدًا محليًا أو S3 أو OpenList واحفظ مساراته وبيانات اعتماده."
+    },
+    "mapStyle": {
+      "title": "نمط الخريطة",
+      "description": "حدّد رابط النمط لمزوّد الخرائط المحدد."
+    },
+    "mapToken": {
+      "title": "رمز وصول الخريطة",
+      "description": "أدخل رمز الوصول لمزوّد الخرائط المحدد. ويجب أن يتوافق النمط والرمز مع المزوّد."
+    },
+    "locationService": {
+      "title": "خدمة البحث عن المواقع",
+      "description": "حدّد رابط Nominatim هنا، أو هيّئ رمز Mapbox أعلاه لاستخدام البحث عبر Mapbox."
+    },
+    "githubLogin": {
+      "title": "تسجيل الدخول عبر GitHub",
+      "description": "فعّل تسجيل الدخول عبر GitHub هنا، ثم هيّئ معرّف عميل OAuth وسر العميل."
+    },
+    "uploadLimit": {
+      "title": "حد حجم الرفع",
+      "description": "حدّد أقصى حجم للرفع لكل ملف بالميغابايت."
+    },
+    "queueConcurrency": {
+      "title": "تزامن القائمة",
+      "description": "حدّد عدد مهام القائمة التي تعالج الصور في الوقت نفسه هنا. اختر قيمة مناسبة حسب أداء خادمك."
+    },
+    "duplicateCheck": {
+      "title": "فحص التكرار",
+      "description": "فعّل فحص التكرار واختر وضع المعالجة أدناه."
+    },
+    "resetTours": {
+      "title": "إعادة تشغيل الجولات",
+      "description": "أعد تعيين كل سجلات الجولات هنا. وستظهر جولة كل صفحة مرة أخرى عند زيارتها."
+    },
+    "photoUpload": {
+      "title": "رفع الصور",
+      "description": "انقر هذا الزر لفتح لوحة الرفع، واختر صورك وابدأ الرفع."
+    },
+    "albumCreate": {
+      "title": "إنشاء ألبوم",
+      "description": "انقر هذا الزر لفتح نموذج إنشاء الألبوم. أدخل اسمًا ووصفًا، ثم احفظ لإنشاء الألبوم."
+    },
+    "homeAvatar": {
+      "title": "الصورة الرمزية للموقع وتسجيل الدخول",
+      "description": "هذه هي صورة موقعك الرمزية. بعد تسجيل الخروج، انقر الصورة الرمزية لفتح صفحة تسجيل الدخول. ويمكنك أيضًا زيارة /signin مباشرة."
+    },
+    "homeDashboard": {
+      "title": "فتح لوحة التحكم",
+      "description": "بعد تسجيل الدخول كمشرف، انقر هذا الزر لفتح لوحة التحكم وإدارة الصور والألبومات وإعدادات الموقع."
+    },
+    "debugTitle": "حالة الجولة"
+  }
+}

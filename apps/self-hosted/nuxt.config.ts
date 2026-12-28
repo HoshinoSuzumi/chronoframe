@@ -143,6 +143,7 @@ export default defineNuxtConfig({
         '@indoorequal/vue-maplibre-gl',
         '@yeger/vue-masonry-wall',
         'dayjs', // CJS
+        'dayjs/locale/ar', // CJS
         'dayjs/locale/en', // CJS
         'dayjs/locale/ja', // CJS
         'dayjs/locale/ru', // CJS
