@@ -285,7 +285,9 @@ export function createPhotoWriter(deps: {
           throw new CoreError(400, 'Use either tags or tagChanges')
         // Merged with the record read above; its version guards the write.
         const tags = applyPhotoTagChanges(photo.tags ?? [], input.tagChanges)
-        if (tags && tags.length > 64) throw new CoreError(400, 'Too many tags')
+        // Imported photos may already exceed the limit; only block growth.
+        if (tags && tags.length > Math.max(64, photo.tags?.length ?? 0))
+          throw new CoreError(400, 'Too many tags')
         if (tags) input.tags = tags
         else if (
           Object.entries(raw).every(

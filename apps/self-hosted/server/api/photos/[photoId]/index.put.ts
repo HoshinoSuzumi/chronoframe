@@ -16,7 +16,8 @@ const bodySchema = z.object({
   tagChanges: z
     .object({
       add: z.array(z.string().trim().max(128)).max(64),
-      remove: z.array(z.string().trim().max(128)).max(1000),
+      // Imported EXIF tags can exceed the limit for new ones; keep them removable.
+      remove: z.array(z.string().trim().max(4096)).max(1000),
     })
     .optional(),
   location: z
