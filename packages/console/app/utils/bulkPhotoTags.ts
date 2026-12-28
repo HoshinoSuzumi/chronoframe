@@ -1,36 +1,6 @@
-export const MAX_PHOTO_TAGS = 64
 export const MAX_PHOTO_TAG_LENGTH = 128
 
-export interface BulkTagChange {
-  add: readonly string[]
-  remove: readonly string[]
-}
-
 const tagKey = (tag: string) => tag.trim().toLowerCase()
-
-/**
- * Apply a bulk edit to one photo's tags. Matching is case-insensitive, like the
- * server normalization. Returns null when the photo does not need an update.
- */
-export function applyBulkTagChange(
-  current: readonly string[],
-  { add, remove }: BulkTagChange,
-): string[] | null {
-  const removeKeys = new Set(remove.map(tagKey))
-  const next = current.filter((tag) => !removeKeys.has(tagKey(tag)))
-  let changed = next.length !== current.length
-  const present = new Set(next.map(tagKey))
-
-  for (const raw of add) {
-    const tag = raw.trim()
-    if (!tag || present.has(tagKey(tag))) continue
-    present.add(tagKey(tag))
-    next.push(tag)
-    changed = true
-  }
-
-  return changed ? next : null
-}
 
 /** Distinct tags across photos, with the number of photos carrying each one. */
 export function countPhotoTags(

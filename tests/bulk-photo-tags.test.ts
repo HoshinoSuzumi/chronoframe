@@ -1,27 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  applyBulkTagChange,
-  countPhotoTags,
-} from '../packages/console/app/utils/bulkPhotoTags.ts'
+import { applyPhotoTagChanges } from '../packages/core/src/mutations.ts'
+import { countPhotoTags } from '../packages/console/app/utils/bulkPhotoTags.ts'
 
 test('adds tags without case-insensitive duplicates', () => {
   assert.deepEqual(
-    applyBulkTagChange(['Sea'], { add: ['sea', ' dune ', 'Dune'], remove: [] }),
+    applyPhotoTagChanges(['Sea'], {
+      add: ['sea', ' dune ', 'Dune'],
+      remove: [],
+    }),
     ['Sea', 'dune'],
   )
 })
 
 test('removes tags case-insensitively', () => {
   assert.deepEqual(
-    applyBulkTagChange(['Sea', 'Dune'], { add: [], remove: ['sea'] }),
+    applyPhotoTagChanges(['Sea', 'Dune'], { add: [], remove: ['sea'] }),
     ['Dune'],
   )
 })
 
 test('returns null when nothing changes', () => {
   assert.equal(
-    applyBulkTagChange(['Sea'], { add: ['SEA'], remove: ['absent'] }),
+    applyPhotoTagChanges(['Sea'], { add: ['SEA'], remove: ['absent'] }),
     null,
   )
 })
@@ -37,5 +38,12 @@ test('counts each tag once per photo', () => {
       { tag: 'Dune', count: 1 },
       { tag: 'Sea', count: 2 },
     ],
+  )
+})
+
+test('removing and re-adding the same tag is unchanged', () => {
+  assert.equal(
+    applyPhotoTagChanges(['Sea'], { add: ['Sea'], remove: ['Sea'] }),
+    null,
   )
 })

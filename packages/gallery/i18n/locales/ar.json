@@ -685,7 +685,8 @@
         "batchEraseLocation": "مسح معلومات الموقع",
         "batchDownload": "تنزيل",
         "batchDelete": "حذف جماعي",
-        "addToAlbum": "إضافة إلى ألبوم"
+        "addToAlbum": "إضافة إلى ألبوم",
+        "editTags": "تعديل الوسوم"
       },
       "slideover": {
         "title": "رفع الصور",
@@ -917,6 +918,19 @@
         "allAlreadyPresent": "كل الصور المحددة موجودة بالفعل في هذا الألبوم.",
         "error": "تعذرت إضافة الصور إلى الألبوم",
         "partialError": "فشل الطلب بعد {processed}. أعد المحاولة بأمان؛ ستُتخطى الملفات المكررة."
+      },
+      "bulkTags": {
+        "title": "تعديل الوسوم",
+        "description": "أضف وسومًا إلى {photos} أو أزلها.",
+        "addLabel": "إضافة وسوم",
+        "addPlaceholder": "اكتب وسمًا واضغط Enter",
+        "removeLabel": "إزالة وسوم",
+        "removePlaceholder": "اختر الوسوم المراد إزالتها",
+        "cancel": "إلغاء",
+        "confirm": "تطبيق",
+        "success": "تم تحديث الوسوم",
+        "partialError": "تعذر تحديث بعض الصور",
+        "result": "تم تحديث {updated} · بلا تغيير {unchanged} · فشل {failed}"
       }
     },
     "albums": {

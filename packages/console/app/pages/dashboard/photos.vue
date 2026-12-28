@@ -4,12 +4,7 @@ import {
   downloadPhotoFiles,
 } from '../../utils/photoDownload'
 import { photoLibraryPresentation } from '../../utils/photoLibraryPresentation'
-import {
-  applyBulkTagChange,
-  countPhotoTags,
-  MAX_PHOTO_TAGS,
-  MAX_PHOTO_TAG_LENGTH,
-} from '../../utils/bulkPhotoTags'
+import { countPhotoTags, MAX_PHOTO_TAG_LENGTH } from '../../utils/bulkPhotoTags'
 import { useUploadQueue } from '../../composables/useUploadQueue'
 const consoleApi = useConsoleApi()
 
@@ -874,23 +869,19 @@ const saveBulkTags = async () => {
   const failedIds: string[] = []
   try {
     // One at a time: every update rewrites the metadata inside the photo file.
-    for (const photo of bulkTagPhotos.value) {
-      const tags = applyBulkTagChange(photo.tags ?? [], change)
-      if (!tags) {
-        unchanged++
-      } else if (tags.length > MAX_PHOTO_TAGS) {
-        failedIds.push(photo.id)
-      } else {
-        try {
-          await consoleApi(`/api/photos/${photo.id}`, {
-            method: 'PUT',
-            body: { tags },
-          })
-          updated++
-        } catch (error) {
-          console.error(`Failed to update tags of photo ${photo.id}:`, error)
-          failedIds.push(photo.id)
-        }
+    // The server merges the change into its current record, and reports photos
+    // that no longer exist as errors, so every selected ID is accounted for.
+    for (const photoId of bulkTagPhotoIds.value) {
+      try {
+        const result = await consoleApi<{ unchanged?: boolean }>(
+          `/api/photos/${photoId}`,
+          { method: 'PUT', body: { tagChanges: change } },
+        )
+        if (result.unchanged) unchanged++
+        else updated++
+      } catch (error) {
+        console.error(`Failed to update tags of photo ${photoId}:`, error)
+        failedIds.push(photoId)
       }
       bulkTagProgress.value++
     }

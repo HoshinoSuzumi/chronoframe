@@ -329,3 +329,48 @@ test('concurrent metadata publication keeps the winner and discards only the los
     sqlite.close()
   }
 })
+
+test('tag changes merge with the stored tags and skip unchanged photos', async () => {
+  const { sqlite, db } = setup()
+  try {
+    db.insert(schema.photos)
+      .values({ id: 'tagged', storageKey: 'tagged.jpg', tags: ['Sea', 'Dune'] })
+      .run()
+    let edits = 0
+    const writer = createPhotoWriter({
+      repository: createSqlitePhotoWriteRepository(db, DEFAULT_SITE),
+      clock: { now: () => now },
+      storage: { forPhoto: async () => ({ delete: async () => {} }) },
+      editMetadata: async () => {
+        edits++
+        return { exif: null, fileSize: 1 }
+      },
+      warn: () => {},
+    })
+    await writer.update(
+      'tagged',
+      { tagChanges: { add: ['Forest'], remove: ['sea'] } },
+      access,
+    )
+    const stored = db
+      .select()
+      .from(schema.photos)
+      .where(eq(schema.photos.id, 'tagged'))
+      .get()
+    assert.deepEqual(stored?.tags, ['Dune', 'Forest'])
+    const result = await writer.update(
+      'tagged',
+      { tagChanges: { add: ['dune'], remove: [] } },
+      access,
+    )
+    assert.equal('unchanged' in result && result.unchanged, true)
+    assert.equal(edits, 1)
+    await assert.rejects(
+      writer.update('gone', { tagChanges: { add: ['x'], remove: [] } }, access),
+      (error: unknown) =>
+        error instanceof CoreError && error.statusCode === 404,
+    )
+  } finally {
+    sqlite.close()
+  }
+})
