@@ -683,7 +683,8 @@
         "batchEraseLocation": "Erase location info",
         "batchDownload": "Download",
         "batchDelete": "Batch Delete",
-        "addToAlbum": "Add to album"
+        "addToAlbum": "Add to album",
+        "editTags": "Edit tags"
       },
       "slideover": {
         "title": "Upload Photos",
@@ -915,6 +916,19 @@
         "allAlreadyPresent": "All selected photos are already in this album.",
         "error": "Could not add photos to the album",
         "partialError": "The request failed after {processed}. Retry safely; duplicates will be skipped."
+      },
+      "bulkTags": {
+        "title": "Edit tags",
+        "description": "Add or remove tags for {photos}.",
+        "addLabel": "Add tags",
+        "addPlaceholder": "Type a tag and press Enter",
+        "removeLabel": "Remove tags",
+        "removePlaceholder": "Choose tags to remove",
+        "cancel": "Cancel",
+        "confirm": "Apply",
+        "success": "Tags updated",
+        "partialError": "Some photos could not be updated",
+        "result": "{updated} updated · {unchanged} unchanged · {failed} failed"
       }
     },
     "albums": {

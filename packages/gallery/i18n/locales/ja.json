@@ -605,7 +605,8 @@
         "batchEraseLocation": "位置情報を抹消",
         "batchDownload": "一括ダウンロード",
         "batchDelete": "一括削除",
-        "addToAlbum": "アルバムに追加"
+        "addToAlbum": "アルバムに追加",
+        "editTags": "タグを編集"
       },
       "slideover": {
         "title": "写真をアップロード",
@@ -837,6 +838,19 @@
         "allAlreadyPresent": "選択した写真はすべてこのアルバムに追加されています。",
         "error": "写真をアルバムに追加できませんでした",
         "partialError": "{processed} を処理した後にリクエストが失敗しました。再試行しても重複は追加されません。"
+      },
+      "bulkTags": {
+        "title": "タグを編集",
+        "description": "{photos}のタグを追加または削除します。",
+        "addLabel": "追加するタグ",
+        "addPlaceholder": "タグを入力して Enter",
+        "removeLabel": "削除するタグ",
+        "removePlaceholder": "削除するタグを選択",
+        "cancel": "キャンセル",
+        "confirm": "適用",
+        "success": "タグを更新しました",
+        "partialError": "一部の写真を更新できませんでした",
+        "result": "更新 {updated} · 変更なし {unchanged} · 失敗 {failed}"
       }
     },
     "albums": {
