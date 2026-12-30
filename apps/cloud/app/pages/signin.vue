@@ -8,7 +8,19 @@ import type {
   TwoFactorMethod,
   TwoFactorPolicy,
 } from '@chronoframe/contracts/account-security'
-const { data: status } = await useFetch('/api/auth/status')
+
+interface AuthStatusResponse {
+  enabled: boolean
+  emailEnabled: boolean
+  providers?: string[]
+  identraSso?: {
+    enabled: boolean
+    mode: 'optional' | 'primary'
+    buttonLabel: string
+  }
+}
+
+const { data: status } = await useFetch<AuthStatusResponse>('/api/auth/status')
 useSeoMeta({
   title: t('cloud.messages.signInChronoframeCloud'),
   robots: 'noindex',
@@ -24,10 +36,71 @@ const second = ['totp', 'email'].includes(String(route.query.second))
 const step = ref<'credentials' | 'code' | 'second'>(
   second ? 'second' : 'credentials',
 )
+const isLocalFallback = route.query.local === '1'
+const isLoggedOut = route.query.logged_out === '1'
+const initialIdentraError =
+  typeof route.query.identra_error === 'string'
+    ? route.query.identra_error.trim()
+    : ''
+const identraErrorCode = ref(initialIdentraError)
+const identraBusy = ref(false)
+
+function identraConfig() {
+  return status.value?.identraSso ?? null
+}
+function identraEnabled() {
+  return Boolean(identraConfig()?.enabled)
+}
+function identraPrimary() {
+  return identraEnabled() && identraConfig()?.mode === 'primary'
+}
+function identraLabel() {
+  return identraConfig()?.buttonLabel?.trim() || 'Uniiem ID'
+}
+function identraErrorMessage() {
+  return identraErrorCode.value
+    ? accountError(
+        { data: { code: identraErrorCode.value }, identra: true },
+        t,
+        { label: identraLabel() },
+      )
+    : ''
+}
+function shouldAutoRedirectIdentra() {
+  return (
+    step.value === 'credentials' &&
+    identraPrimary() &&
+    !isLocalFallback &&
+    !isLoggedOut &&
+    !initialIdentraError &&
+    !route.query.error &&
+    !route.query.oauthError
+  )
+}
+function showLocalLogin() {
+  return (
+    step.value !== 'credentials' ||
+    !identraPrimary() ||
+    isLocalFallback ||
+    Boolean(initialIdentraError || route.query.error || route.query.oauthError)
+  )
+}
+function signInWithIdentra(replace = false) {
+  if (busy.value || identraBusy.value) return
+  identraBusy.value = true
+  error.value = ''
+  identraErrorCode.value = ''
+  const url =
+    '/api/auth/identra/login?returnTo=' + encodeURIComponent(destination.value)
+  if (replace) window.location.replace(url)
+  else window.location.assign(url)
+}
+
 /** Switch credential methods and discard stale verification feedback. */
 function setMode(value: 'email' | 'password') {
   mode.value = value
   error.value = ''
+  identraErrorCode.value = ''
   code.value = ''
 }
 const availableMethods = ref<TwoFactorMethod[]>([])
@@ -84,6 +157,19 @@ async function startChallenge(policy: TwoFactorPolicy) {
   if (preferredFactor.value === 'otp') await sendSecond()
 }
 onMounted(async () => {
+  if (route.query.identra_error) {
+    const url = new URL(window.location.href)
+    url.searchParams.delete('identra_error')
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${url.pathname}${url.search}${url.hash}`,
+    )
+  }
+  if (shouldAutoRedirectIdentra()) {
+    signInWithIdentra(true)
+    return
+  }
   if (!second) return
   busy.value = true
   try {
@@ -114,6 +200,7 @@ async function submit() {
     return
   busy.value = true
   error.value = ''
+  identraErrorCode.value = ''
   try {
     if (step.value === 'second') {
       const endpoint =
@@ -187,6 +274,7 @@ async function passkeySignIn() {
   if (busy.value) return
   busy.value = true
   error.value = ''
+  identraErrorCode.value = ''
   try {
     const result = await useCloudAccount().signIn.passkey()
     if (result.error) throw result.error
@@ -221,289 +309,435 @@ async function resend() {
 </script>
 <template>
   <CloudAuthLayout>
-    <h1>
-      {{
-        step === 'second'
-          ? $t('cloud.messages.oneMoreStep')
-          : step === 'code'
-            ? $t('cloud.messages.checkYourInbox')
-            : $t('cloud.messages.welcomeBack')
-      }}
-    </h1>
-    <template v-if="status?.enabled">
-      <p>
+    <div
+      v-if="status?.enabled && shouldAutoRedirectIdentra()"
+      class="cf-identra-redirect"
+    >
+      <UniiemLogoBadge
+        size="lg"
+        surface="dark"
+      />
+      <h1>
+        {{ $t('cloud.identra.continueWith', { label: identraLabel() }) }}
+      </h1>
+      <CfAlert tone="info">
+        {{ $t('cloud.identra.redirecting', { label: identraLabel() }) }}
+      </CfAlert>
+      <p class="cf-auth-hint">
+        {{ $t('cloud.identra.redirectingHint') }}
+      </p>
+      <UButton
+        type="button"
+        color="neutral"
+        variant="solid"
+        size="lg"
+        block
+        class="min-h-11 justify-center gap-2.5 bg-[#101C35] text-white hover:bg-[#1a2c4f] dark:bg-[#f8fafc] dark:text-[#101C35] dark:hover:bg-slate-200"
+        :loading="identraBusy"
+        :disabled="busy"
+        @click="signInWithIdentra(true)"
+      >
+        <UniiemLogo
+          v-if="!identraBusy"
+          :height="14"
+          variant="inverted"
+          compact
+        />
+        <span>
+          {{ $t('cloud.identra.continueWith', { label: identraLabel() }) }}
+        </span>
+      </UButton>
+    </div>
+    <template v-else>
+      <h1>
         {{
           step === 'second'
-            ? $t('cloud.messages.completeYourSecondVerificationToContinue')
+            ? $t('cloud.messages.oneMoreStep')
             : step === 'code'
-              ? $t('cloud.messages.enterTheCodeFromYourEmail')
-              : $t('cloud.messages.yourPhotographsYourSpace')
+              ? $t('cloud.messages.checkYourInbox')
+              : $t('cloud.messages.welcomeBack')
         }}
-      </p>
-      <div
-        v-if="step === 'credentials' && status.emailEnabled"
-        class="cf-auth-tabs"
-        :aria-label="$t('cloud.messages.signInMethod')"
-      >
-        <CfButton
-          :variant="mode === 'password' ? 'secondary' : 'ghost'"
-          :aria-pressed="mode === 'password'"
-          :disabled="busy"
-          @click="setMode('password')"
-          >{{ $t('cloud.messages.password') }}</CfButton
-        >
-        <CfButton
-          :variant="mode === 'email' ? 'secondary' : 'ghost'"
-          :aria-pressed="mode === 'email'"
-          :disabled="busy"
-          @click="setMode('email')"
-          >{{ $t('cloud.messages.emailCode') }}</CfButton
-        >
-      </div>
-      <div
-        v-if="step === 'second' && choosingFactor"
-        class="cf-auth-factor-picker"
-      >
-        <h2>{{ $t('cloud.security.otherWays') }}</h2>
-        <p class="cf-auth-hint">{{ $t('cloud.security.chooseMethod') }}</p>
-        <CfButton
-          v-for="method in availableMethods"
-          :key="method"
-          variant="outline"
-          :disabled="busy"
-          @click="chooseFactor(method === 'otp' ? 'email' : 'totp')"
-        >
+      </h1>
+      <template v-if="status?.enabled">
+        <p>
           {{
-            $t(
-              method === 'totp'
-                ? 'cloud.messages.authenticatorCode'
-                : 'cloud.messages.emailVerificationCode',
-            )
+            step === 'second'
+              ? $t('cloud.messages.completeYourSecondVerificationToContinue')
+              : step === 'code'
+                ? $t('cloud.messages.enterTheCodeFromYourEmail')
+                : $t('cloud.messages.yourPhotographsYourSpace')
           }}
-          <span aria-hidden="true">→</span>
-        </CfButton>
-        <CfButton
-          v-if="hasRecoveryCodes"
-          variant="outline"
-          :disabled="busy"
-          @click="chooseFactor('recovery')"
-        >
-          {{ $t('cloud.auth.useRecoveryCode')
-          }}<span aria-hidden="true">→</span>
-        </CfButton>
-        <CfButton
-          variant="ghost"
-          :disabled="busy"
-          @click="choosingFactor = false"
-          >{{ $t('cloud.messages.cancel') }}</CfButton
-        >
-      </div>
-      <form
-        v-else-if="status.emailEnabled || step === 'second'"
-        @submit.prevent="submit"
-        :aria-busy="busy"
-      >
+        </p>
         <div
-          v-if="step === 'credentials'"
-          class="cf-auth-field"
+          v-if="step === 'credentials' && !showLocalLogin()"
+          class="cf-identra-block"
         >
-          <label for="email">{{ $t('cloud.messages.emailAddress') }}</label>
-          <CfInput
-            id="email"
-            v-model="email"
-            type="email"
-            autocomplete="username"
+          <CfAlert
+            v-if="isLoggedOut"
+            tone="info"
+          >
+            {{ $t('cloud.identra.signedOutNotice', { label: identraLabel() }) }}
+          </CfAlert>
+          <UButton
+            type="button"
+            color="neutral"
+            variant="solid"
+            size="lg"
+            block
+            class="min-h-11 justify-center gap-2.5 bg-[#101C35] text-white hover:bg-[#1a2c4f] dark:bg-[#f8fafc] dark:text-[#101C35] dark:hover:bg-slate-200"
+            :loading="identraBusy"
             :disabled="busy"
-            required
-          />
+            @click="signInWithIdentra()"
+          >
+            <UniiemLogo
+              v-if="!identraBusy"
+              :height="14"
+              variant="inverted"
+              compact
+            />
+            <span>
+              {{ $t('cloud.identra.continueWith', { label: identraLabel() }) }}
+            </span>
+          </UButton>
         </div>
-        <div
-          v-if="mode === 'password' && step === 'credentials'"
-          class="cf-auth-field"
-        >
-          <div class="cf-auth-label-row">
-            <label for="password">{{ $t('cloud.messages.password') }}</label
-            ><NuxtLink
-              class="cf-text-link"
-              :to="authLink('/forgot-password')"
-              >{{ $t('cloud.messages.forgotYourPassword') }}</NuxtLink
+        <template v-else>
+          <div
+            v-if="
+              step === 'credentials' &&
+              (identraEnabled() ||
+                identraErrorMessage() ||
+                (identraPrimary() && isLocalFallback))
+            "
+            class="cf-identra-block"
+          >
+            <CfAlert
+              v-if="identraErrorMessage()"
+              tone="error"
+            >
+              {{ identraErrorMessage() }}
+            </CfAlert>
+            <CfAlert
+              v-if="identraPrimary() && isLocalFallback"
+              tone="info"
+            >
+              {{
+                $t('cloud.identra.localFallbackNotice', {
+                  label: identraLabel(),
+                })
+              }}
+            </CfAlert>
+            <UButton
+              v-if="identraEnabled()"
+              type="button"
+              color="neutral"
+              variant="solid"
+              size="lg"
+              block
+              class="min-h-11 justify-center gap-2.5 bg-[#101C35] text-white hover:bg-[#1a2c4f] dark:bg-[#f8fafc] dark:text-[#101C35] dark:hover:bg-slate-200"
+              :loading="identraBusy"
+              :disabled="busy"
+              @click="signInWithIdentra()"
+            >
+              <UniiemLogo
+                v-if="!identraBusy"
+                :height="14"
+                variant="inverted"
+                compact
+              />
+              <span>
+                {{
+                  $t('cloud.identra.continueWith', { label: identraLabel() })
+                }}
+              </span>
+            </UButton>
+            <USeparator
+              v-if="identraEnabled()"
+              :label="$t('cloud.identra.orOtherMethods')"
+            />
+          </div>
+          <div
+            v-if="step === 'credentials' && status.emailEnabled"
+            class="cf-auth-tabs"
+            :aria-label="$t('cloud.messages.signInMethod')"
+          >
+            <CfButton
+              :variant="mode === 'password' ? 'secondary' : 'ghost'"
+              :aria-pressed="mode === 'password'"
+              :disabled="busy || identraBusy"
+              @click="setMode('password')"
+              >{{ $t('cloud.messages.password') }}</CfButton
+            >
+            <CfButton
+              :variant="mode === 'email' ? 'secondary' : 'ghost'"
+              :aria-pressed="mode === 'email'"
+              :disabled="busy || identraBusy"
+              @click="setMode('email')"
+              >{{ $t('cloud.messages.emailCode') }}</CfButton
             >
           </div>
-          <CloudPasswordInput
-            id="password"
-            v-model="password"
-            autocomplete="current-password"
-            :disabled="busy"
-            required
-          />
-        </div>
-        <div
-          v-if="step === 'code'"
-          class="cf-auth-recipient"
-        >
-          <span>{{ email }}</span
-          ><CfButton
-            variant="ghost"
-            size="sm"
-            :disabled="busy"
-            @click="editEmail"
-            >{{ $t('cloud.auth.changeEmail') }}</CfButton
+          <div
+            v-if="step === 'second' && choosingFactor"
+            class="cf-auth-factor-picker"
           >
-        </div>
-        <div
-          v-if="step !== 'credentials'"
-          class="cf-auth-field cf-auth-code-field"
-        >
-          <label for="code">{{
-            step === 'second' && factor === 'recovery'
-              ? $t('cloud.messages.recoveryCode')
-              : step === 'second' && factor === 'totp'
-                ? $t('cloud.messages.authenticatorCode')
-                : $t('cloud.messages.verificationCode')
-          }}</label>
-          <CfInput
-            v-if="step === 'second' && factor === 'recovery'"
-            id="code"
-            ref="codeInput"
-            v-model="code"
-            autocomplete="off"
-            :disabled="busy"
-            required
-            @input="editCode"
-          />
-          <CfCodeSlots
-            v-else
-            id="code"
-            ref="codeInput"
-            v-model="code"
-            :aria-label="$t('cloud.messages.verificationCode')"
-            :status="codeStatus"
-            :disabled="busy"
-            :aria-describedby="
-              error ? 'auth-code-hint auth-error' : 'auth-code-hint'
-            "
-            required
-            autofocus
-            @edit="editCode"
-            @complete="submit"
-          />
+            <h2>{{ $t('cloud.security.otherWays') }}</h2>
+            <p class="cf-auth-hint">{{ $t('cloud.security.chooseMethod') }}</p>
+            <CfButton
+              v-for="method in availableMethods"
+              :key="method"
+              variant="outline"
+              :disabled="busy"
+              @click="chooseFactor(method === 'otp' ? 'email' : 'totp')"
+            >
+              {{
+                $t(
+                  method === 'totp'
+                    ? 'cloud.messages.authenticatorCode'
+                    : 'cloud.messages.emailVerificationCode',
+                )
+              }}
+              <span aria-hidden="true">→</span>
+            </CfButton>
+            <CfButton
+              v-if="hasRecoveryCodes"
+              variant="outline"
+              :disabled="busy"
+              @click="chooseFactor('recovery')"
+            >
+              {{ $t('cloud.auth.useRecoveryCode')
+              }}<span aria-hidden="true">→</span>
+            </CfButton>
+            <CfButton
+              variant="ghost"
+              :disabled="busy"
+              @click="choosingFactor = false"
+              >{{ $t('cloud.messages.cancel') }}</CfButton
+            >
+          </div>
+          <form
+            v-else-if="status.emailEnabled || step === 'second'"
+            @submit.prevent="submit"
+            :aria-busy="busy"
+          >
+            <div
+              v-if="step === 'credentials'"
+              class="cf-auth-field"
+            >
+              <label for="email">{{ $t('cloud.messages.emailAddress') }}</label>
+              <CfInput
+                id="email"
+                v-model="email"
+                type="email"
+                autocomplete="username"
+                :disabled="busy || identraBusy"
+                required
+              />
+            </div>
+            <div
+              v-if="mode === 'password' && step === 'credentials'"
+              class="cf-auth-field"
+            >
+              <div class="cf-auth-label-row">
+                <label for="password">{{ $t('cloud.messages.password') }}</label
+                ><NuxtLink
+                  class="cf-text-link"
+                  :to="authLink('/forgot-password')"
+                  >{{ $t('cloud.messages.forgotYourPassword') }}</NuxtLink
+                >
+              </div>
+              <CloudPasswordInput
+                id="password"
+                v-model="password"
+                autocomplete="current-password"
+                :disabled="busy || identraBusy"
+                required
+              />
+            </div>
+            <div
+              v-if="step === 'code'"
+              class="cf-auth-recipient"
+            >
+              <span>{{ email }}</span
+              ><CfButton
+                variant="ghost"
+                size="sm"
+                :disabled="busy"
+                @click="editEmail"
+                >{{ $t('cloud.auth.changeEmail') }}</CfButton
+              >
+            </div>
+            <div
+              v-if="step !== 'credentials'"
+              class="cf-auth-field cf-auth-code-field"
+            >
+              <label for="code">{{
+                step === 'second' && factor === 'recovery'
+                  ? $t('cloud.messages.recoveryCode')
+                  : step === 'second' && factor === 'totp'
+                    ? $t('cloud.messages.authenticatorCode')
+                    : $t('cloud.messages.verificationCode')
+              }}</label>
+              <CfInput
+                v-if="step === 'second' && factor === 'recovery'"
+                id="code"
+                ref="codeInput"
+                v-model="code"
+                autocomplete="off"
+                :disabled="busy"
+                required
+                @input="editCode"
+              />
+              <CfCodeSlots
+                v-else
+                id="code"
+                ref="codeInput"
+                v-model="code"
+                :aria-label="$t('cloud.messages.verificationCode')"
+                :status="codeStatus"
+                :disabled="busy"
+                :aria-describedby="
+                  error ? 'auth-code-hint auth-error' : 'auth-code-hint'
+                "
+                required
+                autofocus
+                @edit="editCode"
+                @complete="submit"
+              />
+              <p
+                id="auth-code-hint"
+                class="cf-auth-hint"
+              >
+                {{
+                  step === 'code' || factor === 'email'
+                    ? $t('cloud.messages.enterTheCodeFromYourEmail')
+                    : $t(
+                        'cloud.messages.useYourAuthenticatorOrAnUnusedRecoveryCode',
+                      )
+                }}
+              </p>
+            </div>
+            <p
+              v-if="error"
+              id="auth-error"
+              role="alert"
+              class="cf-error-message"
+            >
+              {{ error }}
+            </p>
+            <NuxtLink
+              v-if="step === 'second' && error && !availableMethods.length"
+              class="cf-text-link"
+              :to="authLink('/signin')"
+              >{{ $t('cloud.security.backToSignIn') }}</NuxtLink
+            >
+            <CfButton
+              type="submit"
+              :loading="busy"
+              :disabled="
+                identraBusy ||
+                (step === 'second' && !availableMethods.length) ||
+                (step !== 'credentials' &&
+                  (factor === 'recovery' ? !code.trim() : code.length !== 6))
+              "
+              >{{
+                mode === 'email' && step === 'credentials'
+                  ? $t('cloud.messages.sendSignInCode')
+                  : step !== 'credentials'
+                    ? $t('cloud.auth.verifyAndContinue')
+                    : $t('cloud.messages.signIn')
+              }}</CfButton
+            >
+            <div
+              v-if="step !== 'credentials'"
+              class="cf-auth-code-actions"
+            >
+              <CfButton
+                v-if="step === 'code' || factor === 'email'"
+                variant="ghost"
+                :disabled="busy || remaining > 0"
+                @click="resend"
+                >{{
+                  remaining > 0
+                    ? $t('cloud.auth.resendIn', { seconds: remaining })
+                    : $t('cloud.messages.sendANewCode')
+                }}</CfButton
+              >
+              <CfButton
+                v-if="
+                  step === 'second' &&
+                  (availableMethods.length > 1 || hasRecoveryCodes)
+                "
+                variant="ghost"
+                :disabled="busy"
+                @click="choosingFactor = true"
+              >
+                {{ $t('cloud.security.otherWays') }}
+              </CfButton>
+            </div>
+          </form>
           <p
-            id="auth-code-hint"
-            class="cf-auth-hint"
+            v-if="error && !status.emailEnabled && step !== 'second'"
+            class="cf-error-message"
+            role="alert"
           >
-            {{
-              step === 'code' || factor === 'email'
-                ? $t('cloud.messages.enterTheCodeFromYourEmail')
-                : $t(
-                    'cloud.messages.useYourAuthenticatorOrAnUnusedRecoveryCode',
-                  )
-            }}
+            {{ error }}
           </p>
-        </div>
-        <p
-          v-if="error"
-          id="auth-error"
-          role="alert"
-          class="cf-error-message"
-        >
-          {{ error }}
-        </p>
-        <NuxtLink
-          v-if="step === 'second' && error && !availableMethods.length"
-          class="cf-text-link"
-          :to="authLink('/signin')"
-          >{{ $t('cloud.security.backToSignIn') }}</NuxtLink
-        >
-        <CfButton
-          type="submit"
-          :loading="busy"
-          :disabled="
-            (step === 'second' && !availableMethods.length) ||
-            (step !== 'credentials' &&
-              (factor === 'recovery' ? !code.trim() : code.length !== 6))
-          "
-          >{{
-            mode === 'email' && step === 'credentials'
-              ? $t('cloud.messages.sendSignInCode')
-              : step !== 'credentials'
-                ? $t('cloud.auth.verifyAndContinue')
-                : $t('cloud.messages.signIn')
-          }}</CfButton
-        >
-        <div
-          v-if="step !== 'credentials'"
-          class="cf-auth-code-actions"
-        >
-          <CfButton
-            v-if="step === 'code' || factor === 'email'"
-            variant="ghost"
-            :disabled="busy || remaining > 0"
-            @click="resend"
-            >{{
-              remaining > 0
-                ? $t('cloud.auth.resendIn', { seconds: remaining })
-                : $t('cloud.messages.sendANewCode')
-            }}</CfButton
+          <div
+            v-if="step === 'credentials'"
+            class="cf-auth-alternatives"
           >
-          <CfButton
-            v-if="
-              step === 'second' &&
-              (availableMethods.length > 1 || hasRecoveryCodes)
-            "
-            variant="ghost"
-            :disabled="busy"
-            @click="choosingFactor = true"
+            <USeparator
+              v-if="status.emailEnabled"
+              :label="$t('cloud.account.orContinueWith')"
+            />
+            <CfButton
+              variant="outline"
+              :disabled="busy || identraBusy"
+              leading-icon="i-lucide-key-round"
+              @click="passkeySignIn"
+              >{{ $t('cloud.messages.signInWithAPasskey') }}</CfButton
+            >
+            <CloudSocialLogin
+              v-model:busy="busy"
+              :providers="status.providers ?? []"
+            />
+          </div>
+          <p
+            v-if="!identraPrimary()"
+            class="cf-auth-footer"
           >
-            {{ $t('cloud.security.otherWays') }}
-          </CfButton>
-        </div>
-      </form>
+            {{ $t('cloud.messages.newHere')
+            }}<NuxtLink
+              :to="authLink('/signup')"
+              class="cf-text-link"
+              >{{ $t('cloud.messages.createAnAccount') }}</NuxtLink
+            >
+          </p>
+        </template>
+      </template>
       <p
-        v-if="error && !status.emailEnabled && step !== 'second'"
-        class="cf-error-message"
-        role="alert"
+        v-else
+        class="cf-notice"
       >
-        {{ error }}
-      </p>
-      <div
-        v-if="step === 'credentials'"
-        class="cf-auth-alternatives"
-      >
-        <USeparator
-          v-if="status.emailEnabled"
-          :label="$t('cloud.account.orContinueWith')"
-        />
-        <CfButton
-          variant="outline"
-          :disabled="busy"
-          leading-icon="i-lucide-key-round"
-          @click="passkeySignIn"
-          >{{ $t('cloud.messages.signInWithAPasskey') }}</CfButton
-        >
-        <CloudSocialLogin
-          v-model:busy="busy"
-          :providers="status.providers ?? []"
-        />
-      </div>
-      <p class="cf-auth-footer">
-        {{ $t('cloud.messages.newHere')
-        }}<NuxtLink
-          :to="authLink('/signup')"
-          class="cf-text-link"
-          >{{ $t('cloud.messages.createAnAccount') }}</NuxtLink
-        >
+        {{ $t('cloud.messages.emailSignInIsNotAvailableOnThisDeployment') }}
       </p>
     </template>
-    <p
-      v-else
-      class="cf-notice"
-    >
-      {{ $t('cloud.messages.emailSignInIsNotAvailableOnThisDeployment') }}
-    </p>
   </CloudAuthLayout>
 </template>
 
 <style scoped>
+.cf-identra-block {
+  display: grid;
+  gap: 14px;
+  margin-top: 22px;
+}
+.cf-identra-redirect {
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+}
+.cf-identra-redirect h1 {
+  margin: 4px 0 0;
+}
 .cf-auth-factor-picker {
   display: grid;
   gap: 12px;

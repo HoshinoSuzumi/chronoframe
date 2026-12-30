@@ -117,6 +117,7 @@ async function unlink() {
     })
     removing.value = null
     await refresh()
+    void refreshNuxtData(`identra-link-status-${identity.value?.id ?? 'anon'}`)
     notice.value = t('cloud.connections.unlinkedNotice')
   } catch (cause) {
     const code = (cause as { data?: { data?: { code?: string } } }).data?.data

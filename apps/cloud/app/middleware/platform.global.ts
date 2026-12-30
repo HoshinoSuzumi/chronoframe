@@ -10,8 +10,18 @@ export default defineNuxtRouteMiddleware(async (to) => {
     'platform-site-catalog',
     () => null,
   )
-  if (path === '/' && useCloudRequestURL().hostname === 'app.chronoframe.art')
-    return navigateTo('/workspace', { redirectCode: 302 })
+  if (path === '/' && useCloudRequestURL().hostname === 'app.chronoframe.art') {
+    const session = await useRequestFetch()<{ authenticated: boolean }>(
+      '/api/auth/session',
+    ).catch(() => null)
+    if (session?.authenticated)
+      return navigateTo('/workspace', { redirectCode: 302 })
+    // Prevent an immediate auto-login bounce back to Uniiem ID after RP-Initiated Logout lands on /.
+    return navigateTo(
+      { path: '/signin', query: { logged_out: '1' } },
+      { redirectCode: 302 },
+    )
+  }
   if (path === '/dashboard' || path.startsWith('/dashboard/'))
     return navigateTo('/workspace', { redirectCode: 302 })
   if (['/signin', '/signup'].includes(path)) {

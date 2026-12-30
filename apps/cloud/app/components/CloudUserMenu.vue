@@ -1,10 +1,28 @@
 <script setup lang="ts">
-const { t } = useI18n()
-
 import { ChevronsUpDown } from 'lucide-vue-next'
+import { normalizeIdentraButtonLabel } from '@chronoframe/contracts/identra-sso'
 
+interface IdentraLinkSummary {
+  linked: boolean
+  status: 'active' | 'frozen' | 'revoked' | null
+  buttonLabel: string
+  accountPortalUrl: string | null
+}
+
+const { t } = useI18n()
 const user = usePortalIdentity(),
   { busy, error, signOut } = useCloudSignOut()
+
+const { data: identraLink } = useFetch<IdentraLinkSummary | null>(
+  '/api/auth/identra/link/status',
+  {
+    key: computed(() => `identra-link-status-${user.value?.id ?? 'anon'}`),
+    lazy: true,
+    server: false,
+    default: () => null,
+  },
+)
+
 const label = computed(
   () =>
     user.value?.name || user.value?.email || t('cloud.messages.yourAccount'),
@@ -17,6 +35,27 @@ const initials = computed(() =>
     .join('')
     .toUpperCase(),
 )
+
+const identraPortalItem = computed(() => {
+  const link = identraLink.value
+  const url = link?.accountPortalUrl?.trim()
+  if (
+    !link?.linked ||
+    link.status !== 'active' ||
+    !url ||
+    !/^https?:\/\//i.test(url)
+  )
+    return null
+  const providerLabel = normalizeIdentraButtonLabel(link.buttonLabel)
+  return {
+    slot: 'identra' as const,
+    label: t('cloud.identra.manageAccount', { label: providerLabel }),
+    href: url,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  }
+})
+
 const menuItems = computed(() => [
   [{ type: 'label' as const, label: label.value }],
   [
@@ -25,6 +64,7 @@ const menuItems = computed(() => [
       icon: 'i-lucide-user-round',
       to: '/account',
     },
+    ...(identraPortalItem.value ? [identraPortalItem.value] : []),
     {
       label: t('cloud.billing.plan'),
       icon: 'i-lucide-credit-card',
@@ -71,6 +111,9 @@ const menuItems = computed(() => [
         collisionPadding: 12,
       }"
     >
+      <template #identra-leading>
+        <UniiemSquareIcon class="size-4 shrink-0" />
+      </template>
       <UButton
         color="neutral"
         variant="ghost"

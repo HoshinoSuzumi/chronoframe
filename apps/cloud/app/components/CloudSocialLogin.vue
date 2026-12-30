@@ -4,6 +4,7 @@ import { accountError } from '../utils/account-error'
 const props = defineProps<{ providers: readonly string[] }>()
 const busy = defineModel<boolean>('busy', { default: false })
 const { t } = useI18n()
+const route = useRoute()
 const { destination, authLink } = useCloudAuthDestination()
 const available = computed(() =>
   SOCIAL_LOGIN_PROVIDERS.filter((provider) =>
@@ -23,6 +24,7 @@ async function signIn(provider: string) {
     failure.searchParams.set('oauthError', '1')
     const next = authLink('/signin').query.next
     if (next) failure.searchParams.set('next', next)
+    if (route.query.local === '1') failure.searchParams.set('local', '1')
     const result = await $fetch<{ url: string }>('/api/auth/sign-in/social', {
       method: 'POST',
       body: {

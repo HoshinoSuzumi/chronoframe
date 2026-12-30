@@ -1,0 +1,406 @@
+import { IdentraAssuranceError, IdentraOidcError } from '@uniiem/identra/errors'
+import type { IdentraUserInfo, LoginTransaction } from '@uniiem/identra/oidc'
+import {
+  identraSecretCipher,
+  identraSsoEndpoints,
+  resolveIdentraExternalAvatarUrl,
+  type IdentraErrorCode,
+} from '@chronoframe/contracts/identra-sso'
+import {
+  IdentraSsoConfigError,
+  consumeIdentraAuthTx,
+  createIdentraPendingOnboarding,
+  getIdentraIdentityLinkBySubject,
+  getIdentraIdentityLinkByUserId,
+  identraSsoRuntimeConfig,
+  updateIdentraIdentityLinkProfile,
+  upsertIdentraIdentityLink,
+} from '@chronoframe/platform/identra-sso'
+import { defineEventHandler, sendRedirect, setResponseHeader } from 'h3'
+import {
+  platformDatabase,
+  platformPortalOrigin,
+  platformRequestURL,
+  platformSession,
+} from '../../../../../shared/platform/runtime'
+import { cloudAccount } from '../../../utils/cloud-account'
+import {
+  IdentraRouteError,
+  appendQueryBeforeHash,
+  createIdentraPlatformUser,
+  getIdentraClient,
+  loadIdentraConflictUserState,
+  mintIdentraPlatformSession,
+  resolveIdentraAllowInsecure,
+  resolveIdentraEncryptionSecret,
+  sanitizeIdentraReturnTo,
+} from '../../../utils/identra'
+
+const ONBOARDING_TTL_MS = 15 * 60_000
+
+function mapCallbackErrorCode(error: unknown): IdentraErrorCode {
+  if (error instanceof IdentraAssuranceError) {
+    if (error.code === 'EMAIL_NOT_VERIFIED') return 'email_not_verified'
+    if (error.code === 'MFA_REQUIRED') return 'mfa_required'
+    return 'callback_failed'
+  }
+  if (error instanceof IdentraOidcError) {
+    if (error.code === 'TRANSACTION_EXPIRED') return 'transaction_expired'
+    return 'callback_failed'
+  }
+  if (error instanceof IdentraRouteError) {
+    if (
+      error.code === 'account_suspended' ||
+      error.code === 'account_deleted'
+    ) {
+      return error.code
+    }
+  }
+  return 'callback_failed'
+}
+
+export default defineEventHandler(async (event) => {
+  setResponseHeader(event, 'Cache-Control', 'no-store')
+  const config = useRuntimeConfig(event).platform
+  platformPortalOrigin(event, config.portalOrigin)
+  const db = platformDatabase(event)
+  const cfEnv = event.context.cloudflare?.env as
+    | Record<string, unknown>
+    | undefined
+  const encryptionSecret = resolveIdentraEncryptionSecret(config, cfEnv)
+  const runtime = await identraSsoRuntimeConfig(db, encryptionSecret)
+  if (!runtime.isRuntimeConfigured) {
+    return sendRedirect(event, '/signin?identra_error=sso_disabled', 302)
+  }
+
+  const searchParams = platformRequestURL(event).searchParams
+  const state = searchParams.get('state')?.trim() || ''
+  if (!state) {
+    return sendRedirect(event, '/signin?identra_error=invalid_request', 302)
+  }
+
+  const tx = await consumeIdentraAuthTx(db, state)
+  if (!tx) {
+    return sendRedirect(event, '/signin?identra_error=transaction_expired', 302)
+  }
+
+  const defaultReturnTo =
+    tx.purpose === 'link' ? '/account#security' : '/workspace'
+  const returnTo = sanitizeIdentraReturnTo(
+    tx.returnTo,
+    config.portalOrigin,
+    defaultReturnTo,
+  )
+  const redirectError = (code: IdentraErrorCode) =>
+    tx.purpose === 'link'
+      ? sendRedirect(
+          event,
+          appendQueryBeforeHash(returnTo, 'identra_error', code),
+          302,
+        )
+      : sendRedirect(
+          event,
+          `/signin?identra_error=${encodeURIComponent(code)}`,
+          302,
+        )
+
+  const { redirectUri } = identraSsoEndpoints(config.portalOrigin)
+  const transaction: LoginTransaction = {
+    state: tx.state,
+    nonce: tx.nonce,
+    codeVerifier: tx.codeVerifier,
+    redirectUri,
+    createdAt: Math.floor(Date.parse(tx.createdAt) / 1000),
+    expiresAt: Math.floor(Date.parse(tx.expiresAt) / 1000),
+    returnTo,
+  }
+
+  let client
+  let exchangeResult
+  try {
+    client = await getIdentraClient(runtime, {
+      portalOrigin: config.portalOrigin,
+      allowInsecureEnv: resolveIdentraAllowInsecure(config, cfEnv),
+      cfEnv,
+    })
+    exchangeResult = await client.exchangeCallback({
+      transaction,
+      callbackParams: searchParams,
+      assurancePolicy: { requireEmailVerified: true },
+    })
+  } catch (error) {
+    return redirectError(mapCallbackErrorCode(error))
+  }
+
+  const { identity, tokens } = exchangeResult
+  let userInfo: IdentraUserInfo | undefined
+  if (
+    (!identity.email || !identity.name || !identity.picture) &&
+    tokens.accessToken
+  ) {
+    try {
+      userInfo = await client.fetchUserInfo(
+        tokens.accessToken,
+        identity.subject,
+      )
+    } catch {
+      // Non-fatal fallback; ID Token claims remain authoritative.
+    }
+  }
+
+  const issuer = runtime.issuerUrl
+  const subject = identity.subject
+  const externalEmail =
+    (identity.email ?? userInfo?.email ?? '').trim().toLowerCase() || null
+  const externalEmailVerified =
+    identity.emailVerified === true || userInfo?.emailVerified === true
+  const externalName = (identity.name ?? userInfo?.name ?? '').trim() || null
+  const externalAvatarUrl = resolveIdentraExternalAvatarUrl(
+    issuer,
+    subject,
+    identity.picture ?? userInfo?.picture ?? null,
+  )
+  const securityVersion =
+    identity.securityVersion ?? userInfo?.securityVersion ?? 0
+  const idTokenHint = tokens.idToken ?? null
+
+  if (tx.purpose === 'link') {
+    const currentSession = await platformSession(event, config.secret)
+    if (
+      !currentSession ||
+      !tx.initiatorUserId ||
+      currentSession.userId !== tx.initiatorUserId
+    ) {
+      return redirectError('session_mismatch')
+    }
+
+    const existingBySub = await getIdentraIdentityLinkBySubject(
+      db,
+      issuer,
+      subject,
+    )
+    if (existingBySub) {
+      if (existingBySub.userId !== currentSession.userId) {
+        return redirectError('already_bound_other')
+      }
+      if (existingBySub.status === 'frozen') {
+        return redirectError('account_frozen')
+      }
+    }
+
+    const existingByUser = await getIdentraIdentityLinkByUserId(
+      db,
+      issuer,
+      currentSession.userId,
+    )
+    if (existingByUser) {
+      if (existingByUser.subject !== subject) {
+        return redirectError('already_linked')
+      }
+      if (existingByUser.status === 'frozen') {
+        return redirectError('account_frozen')
+      }
+    }
+
+    try {
+      await upsertIdentraIdentityLink(db, {
+        issuer,
+        subject,
+        userId: currentSession.userId,
+        externalEmail,
+        externalEmailVerified,
+        externalName,
+        externalAvatarUrl,
+        status: 'active',
+        lastSecurityVersion: securityVersion,
+      })
+    } catch (error) {
+      if (error instanceof IdentraSsoConfigError) {
+        if (error.code === 'already_bound_other') {
+          return redirectError('already_bound_other')
+        }
+        if (error.code === 'already_linked') {
+          return redirectError('already_linked')
+        }
+      }
+      return redirectError('callback_failed')
+    }
+
+    return sendRedirect(
+      event,
+      appendQueryBeforeHash(returnTo, 'identra', 'linked'),
+      302,
+    )
+  }
+
+  // Login purpose: check existing `(issuer, subject)` binding first.
+  const existingLink = await getIdentraIdentityLinkBySubject(
+    db,
+    issuer,
+    subject,
+  )
+  if (existingLink) {
+    if (existingLink.status === 'frozen') {
+      return redirectError('account_frozen')
+    }
+    if (existingLink.status === 'revoked') {
+      return redirectError('account_revoked')
+    }
+
+    const userState = await loadIdentraConflictUserState(
+      db,
+      existingLink.userId,
+    )
+    if (!userState || userState.deleted) {
+      return redirectError('account_deleted')
+    }
+    if (userState.suspended) {
+      return redirectError('account_suspended')
+    }
+
+    await updateIdentraIdentityLinkProfile(db, {
+      issuer,
+      subject,
+      ...(externalEmail ? { externalEmail } : {}),
+      externalEmailVerified,
+      ...(externalName ? { externalName } : {}),
+      ...(externalAvatarUrl ? { externalAvatarUrl } : {}),
+      lastSecurityVersion: securityVersion,
+    })
+
+    try {
+      await mintIdentraPlatformSession(event, await cloudAccount(event), db, {
+        userId: existingLink.userId,
+        issuer,
+        subject,
+        identraSid: identity.sessionId ?? null,
+        authTime: identity.authTime ?? null,
+        acr: identity.acr ?? null,
+        amr: identity.amr,
+        securityVersion,
+        idTokenHint,
+        encryptionSecret,
+      })
+    } catch (error) {
+      return redirectError(mapCallbackErrorCode(error))
+    }
+
+    return sendRedirect(event, returnTo, 302)
+  }
+
+  // Unbound `(issuer, subject)` — require email and NEVER auto-merge on email collision.
+  if (!externalEmail) {
+    return redirectError('missing_email')
+  }
+
+  const routeToClaimOnboarding = async (conflictUserId: number) => {
+    const conflictState = await loadIdentraConflictUserState(db, conflictUserId)
+    if (!conflictState || conflictState.deleted) {
+      return redirectError('account_deleted')
+    }
+    if (conflictState.suspended) {
+      return redirectError('account_suspended')
+    }
+
+    const existingForConflict = await getIdentraIdentityLinkByUserId(
+      db,
+      issuer,
+      conflictUserId,
+    )
+    if (existingForConflict && existingForConflict.subject !== subject) {
+      return redirectError('email_already_bound')
+    }
+
+    let idTokenHintEnc = ''
+    if (idTokenHint) {
+      const cipher = await identraSecretCipher(encryptionSecret)
+      idTokenHintEnc = await cipher.encrypt(idTokenHint)
+    }
+
+    const onboardingToken = await createIdentraPendingOnboarding(db, {
+      issuer,
+      subject,
+      identraSid: identity.sessionId ?? null,
+      externalEmail,
+      externalEmailVerified,
+      externalName,
+      externalAvatarUrl,
+      authTime: identity.authTime ?? null,
+      acr: identity.acr ?? null,
+      amr: identity.amr,
+      securityVersion,
+      idTokenHintEnc,
+      mode: 'claim',
+      conflictUserId,
+      returnTo,
+      expiresAt: new Date(Date.now() + ONBOARDING_TTL_MS),
+    })
+
+    return sendRedirect(
+      event,
+      `/auth/identra/complete?token=${encodeURIComponent(onboardingToken)}`,
+      302,
+    )
+  }
+
+  const existingByEmail = await db
+    .prepare(
+      'SELECT id FROM platform_users WHERE lower(email)=lower(?) LIMIT 1',
+    )
+    .bind(externalEmail)
+    .first<{ id: number }>()
+  if (existingByEmail) {
+    return routeToClaimOnboarding(existingByEmail.id)
+  }
+
+  // Brand-new ChronoFrame Cloud user (verified email, signup offer + onboarding trigger, zero admin roles).
+  let createdUser: { id: number }
+  try {
+    createdUser = await createIdentraPlatformUser(db, {
+      email: externalEmail,
+      name: externalName,
+      image: externalAvatarUrl,
+    })
+  } catch {
+    const racedUser = await db
+      .prepare(
+        'SELECT id FROM platform_users WHERE lower(email)=lower(?) LIMIT 1',
+      )
+      .bind(externalEmail)
+      .first<{ id: number }>()
+    if (racedUser) {
+      return routeToClaimOnboarding(racedUser.id)
+    }
+    return redirectError('callback_failed')
+  }
+
+  try {
+    await upsertIdentraIdentityLink(db, {
+      issuer,
+      subject,
+      userId: createdUser.id,
+      externalEmail,
+      externalEmailVerified,
+      externalName,
+      externalAvatarUrl,
+      status: 'active',
+      lastSecurityVersion: securityVersion,
+    })
+    await mintIdentraPlatformSession(event, await cloudAccount(event), db, {
+      userId: createdUser.id,
+      issuer,
+      subject,
+      identraSid: identity.sessionId ?? null,
+      authTime: identity.authTime ?? null,
+      acr: identity.acr ?? null,
+      amr: identity.amr,
+      securityVersion,
+      idTokenHint,
+      encryptionSecret,
+    })
+  } catch (error) {
+    return redirectError(mapCallbackErrorCode(error))
+  }
+
+  return sendRedirect(event, returnTo, 302)
+})

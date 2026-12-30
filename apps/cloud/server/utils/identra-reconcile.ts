@@ -1,0 +1,278 @@
+import { MAX_REVOCATION_CHECK_BATCH_SIZE } from '@uniiem/identra/constants'
+import type { PlatformD1 } from '@chronoframe/platform'
+import {
+  identraSsoRuntimeConfig,
+  listActiveIdentraSessionsForReconciliation,
+  listIdentraLinksForReconciliation,
+  pruneIdentraTransientRows,
+  revokeIdentraSessionsBySid,
+  revokeIdentraSessionsBySubject,
+  revokeIdentraSessionsByUserId,
+  updateIdentraIdentityLinkProfile,
+  updateIdentraIdentityLinkStatus,
+  type IdentraIdentityLinkRecord,
+} from '@chronoframe/platform/identra-sso'
+import { allRows } from '../../../../packages/platform/src/subscriptions.ts'
+import { getIdentraClient, type IdentraFetchLike } from './identra.ts'
+
+export interface ReconcileIdentraRevocationsOptions {
+  encryptionSecret: string
+  portalOrigin: string
+  allowInsecureEnv?: string | boolean
+  cfEnv?: Record<string, unknown>
+  now?: Date | number
+  fetch?: IdentraFetchLike
+}
+
+export interface ReconcileIdentraRevocationsResult {
+  skipped: boolean
+  checkedSubjects: number
+  checkedSids: number
+  frozenCount: number
+  unfrozenCount: number
+  revokedSessions: number
+  pruned: {
+    authTxDeleted: number
+    pendingOnboardingDeleted: number
+    processedEventsDeleted: number
+  }
+}
+
+async function revokeIdentraSessionsCreatedBefore(
+  db: PlatformD1,
+  issuer: string,
+  subject: string,
+  cutoffIso: string,
+): Promise<number> {
+  const deleted = await allRows<{ id: number }>(
+    db
+      .prepare(
+        `DELETE FROM platform_auth_sessions
+         WHERE id IN (
+           SELECT session_id FROM identra_session_meta
+           WHERE issuer=? AND subject=? AND created_at<?
+         )
+         RETURNING id`,
+      )
+      .bind(issuer, subject, cutoffIso),
+  )
+  if (deleted.length > 0) {
+    await db
+      .prepare(
+        'DELETE FROM identra_session_meta WHERE issuer=? AND subject=? AND created_at<? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+      )
+      .bind(issuer, subject, cutoffIso)
+      .run()
+  }
+  return deleted.length
+}
+
+/**
+ * Periodically reconciles Identra subject freeze/deletion/revokedBefore states
+ * and active sessions via `POST /api/v1/revocation/check` (chunked by 200),
+ * plus prunes expired transient rows and onboarding OTP verifications.
+ */
+export async function reconcileIdentraRevocations(
+  db: PlatformD1,
+  options: ReconcileIdentraRevocationsOptions,
+): Promise<ReconcileIdentraRevocationsResult> {
+  const nowMs =
+    options.now instanceof Date
+      ? options.now.getTime()
+      : typeof options.now === 'number'
+        ? options.now
+        : Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+
+  let pruned = {
+    authTxDeleted: 0,
+    pendingOnboardingDeleted: 0,
+    processedEventsDeleted: 0,
+  }
+  try {
+    pruned = await pruneIdentraTransientRows(db, nowIso)
+    await db
+      .prepare(
+        "DELETE FROM platform_verifications WHERE (identifier LIKE 'identra-claim-email:%' OR identifier LIKE 'identra-claim-2fa:%') AND expires_at<=?",
+      )
+      .bind(nowMs)
+      .run()
+  } catch {
+    // Table may not exist yet before migration 0052 is applied.
+  }
+
+  const runtime = await identraSsoRuntimeConfig(db, options.encryptionSecret)
+  if (!runtime.isRuntimeConfigured) {
+    return {
+      skipped: true,
+      checkedSubjects: 0,
+      checkedSids: 0,
+      frozenCount: 0,
+      unfrozenCount: 0,
+      revokedSessions: 0,
+      pruned,
+    }
+  }
+
+  const [links, activeSessions] = await Promise.all([
+    listIdentraLinksForReconciliation(db, runtime.issuerUrl),
+    listActiveIdentraSessionsForReconciliation(db, runtime.issuerUrl, nowMs),
+  ])
+
+  const linkBySubject = new Map<string, IdentraIdentityLinkRecord>()
+  const subjectSet = new Set<string>()
+  for (const link of links) {
+    linkBySubject.set(link.subject, link)
+    subjectSet.add(link.subject)
+  }
+  const sidSet = new Set<string>()
+  for (const session of activeSessions) {
+    subjectSet.add(session.subject)
+    if (session.identraSid) {
+      sidSet.add(session.identraSid)
+    }
+  }
+
+  const subjects = [...subjectSet]
+  const sids = [...sidSet]
+  if (subjects.length === 0 && sids.length === 0) {
+    return {
+      skipped: false,
+      checkedSubjects: 0,
+      checkedSids: 0,
+      frozenCount: 0,
+      unfrozenCount: 0,
+      revokedSessions: 0,
+      pruned,
+    }
+  }
+
+  const client = await getIdentraClient(runtime, {
+    portalOrigin: options.portalOrigin,
+    allowInsecureEnv: options.allowInsecureEnv,
+    cfEnv: options.cfEnv,
+    ...(options.fetch ? { fetchOverride: options.fetch } : {}),
+  })
+
+  let frozenCount = 0
+  let unfrozenCount = 0
+  let revokedSessions = 0
+
+  const totalBatches = Math.max(
+    Math.ceil(subjects.length / MAX_REVOCATION_CHECK_BATCH_SIZE),
+    Math.ceil(sids.length / MAX_REVOCATION_CHECK_BATCH_SIZE),
+  )
+
+  for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
+    const start = batchIdx * MAX_REVOCATION_CHECK_BATCH_SIZE
+    const end = start + MAX_REVOCATION_CHECK_BATCH_SIZE
+    const batchSubjects = subjects.slice(start, end)
+    const batchSids = sids.slice(start, end)
+
+    const sinceSecurityVersion: Record<string, number> = {}
+    for (const sub of batchSubjects) {
+      const link = linkBySubject.get(sub)
+      if (link) {
+        sinceSecurityVersion[sub] = link.lastSecurityVersion
+      }
+    }
+
+    const response = await client.checkRevocation({
+      ...(batchSubjects.length > 0 ? { subjects: batchSubjects } : {}),
+      ...(batchSids.length > 0 ? { sids: batchSids } : {}),
+      ...(Object.keys(sinceSecurityVersion).length > 0
+        ? { sinceSecurityVersion }
+        : {}),
+    })
+
+    for (const state of response.subjects) {
+      const link = linkBySubject.get(state.sub)
+      if (link && state.securityVersion < link.lastSecurityVersion) {
+        continue
+      }
+      if (state.deletionRequested || state.frozen) {
+        revokedSessions += await revokeIdentraSessionsBySubject(
+          db,
+          runtime.issuerUrl,
+          state.sub,
+        )
+        if (link) {
+          revokedSessions += await revokeIdentraSessionsByUserId(
+            db,
+            link.userId,
+          )
+          if (
+            link.status !== 'frozen' ||
+            state.securityVersion > link.lastSecurityVersion
+          ) {
+            await updateIdentraIdentityLinkStatus(db, {
+              issuer: runtime.issuerUrl,
+              subject: state.sub,
+              status: 'frozen',
+              securityVersion: state.securityVersion,
+              nowIso,
+            })
+            if (link.status !== 'frozen') {
+              frozenCount += 1
+            }
+          }
+        }
+        continue
+      }
+
+      if (
+        link &&
+        link.status === 'frozen' &&
+        state.securityVersion > link.lastSecurityVersion
+      ) {
+        await updateIdentraIdentityLinkStatus(db, {
+          issuer: runtime.issuerUrl,
+          subject: state.sub,
+          status: 'active',
+          securityVersion: state.securityVersion,
+          nowIso,
+        })
+        unfrozenCount += 1
+      } else if (link && state.securityVersion > link.lastSecurityVersion) {
+        await updateIdentraIdentityLinkProfile(db, {
+          issuer: runtime.issuerUrl,
+          subject: state.sub,
+          lastSecurityVersion: state.securityVersion,
+          nowIso,
+        })
+      }
+
+      if (state.revokedBefore) {
+        const cutoffMs = Date.parse(state.revokedBefore)
+        if (Number.isFinite(cutoffMs)) {
+          revokedSessions += await revokeIdentraSessionsCreatedBefore(
+            db,
+            runtime.issuerUrl,
+            state.sub,
+            new Date(cutoffMs).toISOString(),
+          )
+        }
+      }
+    }
+
+    for (const sess of response.sessions) {
+      if (sess.active === false) {
+        revokedSessions += await revokeIdentraSessionsBySid(
+          db,
+          runtime.issuerUrl,
+          sess.sid,
+        )
+      }
+    }
+  }
+
+  return {
+    skipped: false,
+    checkedSubjects: subjects.length,
+    checkedSids: sids.length,
+    frozenCount,
+    unfrozenCount,
+    revokedSessions,
+    pruned,
+  }
+}

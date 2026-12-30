@@ -1,23 +1,61 @@
+import {
+  isIdentraErrorCode,
+  normalizeIdentraButtonLabel,
+} from '@chronoframe/contracts/identra-sso'
+
+type TranslateFn = (key: string, params?: Record<string, unknown>) => string
+
+function translateWithLabel(t: TranslateFn, key: string, label: string) {
+  const translated = t(key, { label })
+  return translated.includes('{label}')
+    ? translated.replaceAll('{label}', label)
+    : translated
+}
+
+/** Map a typed or unknown Identra error code to localized copy without leaking raw provider text. */
+export function identraError(
+  code: unknown,
+  t: TranslateFn,
+  label?: string,
+): string {
+  const providerLabel = normalizeIdentraButtonLabel(label)
+  if (isIdentraErrorCode(code)) {
+    return translateWithLabel(t, `cloud.identra.errors.${code}`, providerLabel)
+  }
+  return translateWithLabel(
+    t,
+    'cloud.identra.errors.callback_failed',
+    providerLabel,
+  )
+}
+
 /** Present actionable auth errors without exposing raw server/provider failures. */
-export function accountError(cause: unknown, t: (key: string) => string) {
-  const error = cause as {
+export function accountError(
+  cause: unknown,
+  t: TranslateFn,
+  options?: { label?: string },
+) {
+  const error = (cause && typeof cause === 'object' ? cause : {}) as {
     statusCode?: number
     status?: number
-    data?: { message?: string; code?: string; data?: { code?: string } }
+    identra?: boolean
+    code?: unknown
+    message?: string
+    data?: { message?: string; code?: unknown; data?: { code?: unknown } }
   }
   const status = error.statusCode ?? error.status
   if (status === 429)
     return t('cloud.messages.tooManyAttemptsPleaseWaitBeforeTryingAgain')
-  const rawCode =
-    error.data?.code ??
-    error.data?.data?.code ??
-    (cause as { code?: unknown }).code
-  const code = typeof rawCode === 'string' ? rawCode : ''
+  const rawCode = error.data?.code ?? error.data?.data?.code ?? error.code
+  const code = typeof rawCode === 'string' ? rawCode.trim() : ''
+  if (isIdentraErrorCode(code) || error.identra) {
+    return identraError(code, t, options?.label)
+  }
   if (code === 'ACCOUNT_SUSPENDED')
     return (
       t('cloud.enforcement.accountSuspended') +
       ' ' +
-      (error.data?.message ?? (cause as { message?: string }).message ?? '')
+      (error.data?.message ?? error.message ?? '')
     )
   if (code === 'LAST_FACTOR') return t('cloud.security.factorChanged')
   if (code === 'FACTOR_NOT_ENABLED')
