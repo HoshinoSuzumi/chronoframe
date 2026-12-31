@@ -19,7 +19,7 @@ import {
   type IdentraSsoPublicConfig,
   type IdentraSsoTestResult,
 } from '@chronoframe/contracts/identra-sso'
-import type { PlatformD1 } from './index.ts'
+import type { D1Statement, PlatformD1 } from './index.ts'
 import { socialLoginProviders } from './social-login.ts'
 import { allRows } from './subscriptions.ts'
 
@@ -130,6 +130,7 @@ export interface IdentraPendingOnboardingRecord {
   mode: IdentraOnboardingMode
   conflictUserId: number | null
   returnTo: string
+  initiatedAt: string | null
   expiresAt: string
   consumedAt: string | null
   createdAt: string
@@ -206,6 +207,7 @@ type PendingOnboardingRow = {
   mode: string
   conflict_user_id: number | null
   return_to: string
+  initiated_at: string | null
   expires_at: string
   consumed_at: string | null
   created_at: string
@@ -358,6 +360,7 @@ function mapPendingOnboardingRow(
     mode: row.mode === 'claim' ? 'claim' : 'claim',
     conflictUserId: row.conflict_user_id,
     returnTo: row.return_to,
+    initiatedAt: row.initiated_at ?? null,
     expiresAt: row.expires_at,
     consumedAt: row.consumed_at,
     createdAt: row.created_at,
@@ -1202,29 +1205,21 @@ export async function upsertIdentraIdentityLink(
       )
       row = await db
         .prepare(
-          `INSERT INTO identra_identity_links (
-            id,issuer,subject,user_id,external_email,external_email_verified,
-            external_name,external_avatar_url,status,last_security_version,
-            linked_at,updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(issuer,subject) DO UPDATE SET
-            external_email=excluded.external_email,
-            external_email_verified=excluded.external_email_verified,
-            external_name=excluded.external_name,
-            external_avatar_url=excluded.external_avatar_url,
-            status=excluded.status,
-            last_security_version=MAX(identra_identity_links.last_security_version,excluded.last_security_version),
-            updated_at=excluded.updated_at
-          WHERE identra_identity_links.user_id=excluded.user_id
-            AND identra_identity_links.status=?
-            AND identra_identity_links.last_security_version=?
-          RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
+          `UPDATE identra_identity_links
+           SET external_email=?,
+               external_email_verified=?,
+               external_name=?,
+               external_avatar_url=?,
+               status=?,
+               last_security_version=MAX(last_security_version,?),
+               updated_at=?
+           WHERE issuer=? AND subject=?
+             AND user_id=?
+             AND status=?
+             AND last_security_version=?
+           RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
         )
         .bind(
-          id,
-          input.issuer,
-          input.subject,
-          input.userId,
           input.externalEmail ?? null,
           input.externalEmailVerified ? 1 : 0,
           input.externalName ?? null,
@@ -1232,7 +1227,9 @@ export async function upsertIdentraIdentityLink(
           status,
           securityVersion,
           now,
-          now,
+          input.issuer,
+          input.subject,
+          input.userId,
           input.expectedExisting.status,
           expectedVersion,
         )
@@ -1427,6 +1424,49 @@ export async function updateIdentraIdentityLinkStatus(
     )
     .run()
   return result.meta.changes > 0
+}
+
+/**
+ * Reconciles an active provider state against stored row state inside one atomic
+ * transaction: recovers a stored `frozen` link when `last_security_version < securityVersion`,
+ * advances version for stored `active`/`revoked` links without unrevoking `revoked`,
+ * and leaves equal or newer freezes unchanged.
+ */
+export async function reconcileActiveIdentraIdentityLink(
+  db: PlatformD1,
+  input: {
+    issuer: string
+    subject: string
+    securityVersion: number
+    nowIso?: string | number | Date
+  },
+): Promise<{ updated: boolean; unfrozen: boolean }> {
+  const now = toIsoString(input.nowIso)
+  const securityVersion = Math.max(0, Math.trunc(input.securityVersion))
+  const results = await db.batch([
+    db
+      .prepare(
+        `UPDATE identra_identity_links
+         SET status='active',
+             last_security_version=MAX(last_security_version,?),
+             updated_at=?
+         WHERE issuer=? AND subject=?
+           AND status='frozen' AND last_security_version<?`,
+      )
+      .bind(securityVersion, now, input.issuer, input.subject, securityVersion),
+    db
+      .prepare(
+        `UPDATE identra_identity_links
+         SET last_security_version=MAX(last_security_version,?),
+             updated_at=?
+         WHERE issuer=? AND subject=?
+           AND status<>'frozen' AND last_security_version<?`,
+      )
+      .bind(securityVersion, now, input.issuer, input.subject, securityVersion),
+  ])
+  const unfrozen = (results[0]?.meta.changes ?? 0) > 0
+  const advanced = (results[1]?.meta.changes ?? 0) > 0
+  return { updated: unfrozen || advanced, unfrozen }
 }
 
 /**
@@ -1690,12 +1730,17 @@ export async function createIdentraPendingOnboarding(
     mode?: IdentraOnboardingMode
     conflictUserId?: number | null
     returnTo?: string
+    initiatedAt?: string | number | Date | null
     expiresAt: string | number | Date
     createdAt?: string | number | Date
   },
 ): Promise<string> {
   const token = input.token ?? generateOnboardingToken()
   const createdAt = toIsoString(input.createdAt)
+  const initiatedAt =
+    input.initiatedAt !== undefined && input.initiatedAt !== null
+      ? toIsoString(input.initiatedAt)
+      : null
   const expiresAt = toIsoString(input.expiresAt)
   const securityVersion = Math.max(0, Math.trunc(input.securityVersion ?? 0))
   await db
@@ -1703,8 +1748,8 @@ export async function createIdentraPendingOnboarding(
       `INSERT INTO identra_pending_onboarding (
         token,issuer,subject,identra_sid,external_email,external_email_verified,
         external_name,external_avatar_url,auth_time,acr,amr_json,security_version,
-        id_token_hint_enc,mode,conflict_user_id,return_to,expires_at,consumed_at,created_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
+        id_token_hint_enc,mode,conflict_user_id,return_to,initiated_at,expires_at,consumed_at,created_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)`,
     )
     .bind(
       token,
@@ -1723,6 +1768,7 @@ export async function createIdentraPendingOnboarding(
       input.mode ?? 'claim',
       input.conflictUserId ?? null,
       input.returnTo ?? '/workspace',
+      initiatedAt,
       expiresAt,
       createdAt,
     )
@@ -1739,7 +1785,7 @@ export async function getValidIdentraPendingOnboarding(
   const now = toIsoString(nowIso)
   const row = await db
     .prepare(
-      'SELECT token,issuer,subject,identra_sid,external_email,external_email_verified,external_name,external_avatar_url,auth_time,acr,amr_json,security_version,id_token_hint_enc,mode,conflict_user_id,return_to,expires_at,consumed_at,created_at FROM identra_pending_onboarding WHERE token=? AND consumed_at IS NULL AND expires_at>?',
+      'SELECT token,issuer,subject,identra_sid,external_email,external_email_verified,external_name,external_avatar_url,auth_time,acr,amr_json,security_version,id_token_hint_enc,mode,conflict_user_id,return_to,initiated_at,expires_at,consumed_at,created_at FROM identra_pending_onboarding WHERE token=? AND consumed_at IS NULL AND expires_at>?',
     )
     .bind(token, now)
     .first<PendingOnboardingRow>()
@@ -1756,7 +1802,7 @@ export async function consumeIdentraPendingOnboarding(
   const now = toIsoString(nowIso)
   const row = await db
     .prepare(
-      'UPDATE identra_pending_onboarding SET consumed_at=? WHERE token=? AND consumed_at IS NULL AND expires_at>? RETURNING token,issuer,subject,identra_sid,external_email,external_email_verified,external_name,external_avatar_url,auth_time,acr,amr_json,security_version,id_token_hint_enc,mode,conflict_user_id,return_to,expires_at,consumed_at,created_at',
+      'UPDATE identra_pending_onboarding SET consumed_at=? WHERE token=? AND consumed_at IS NULL AND expires_at>? RETURNING token,issuer,subject,identra_sid,external_email,external_email_verified,external_name,external_avatar_url,auth_time,acr,amr_json,security_version,id_token_hint_enc,mode,conflict_user_id,return_to,initiated_at,expires_at,consumed_at,created_at',
     )
     .bind(now, token, now)
     .first<PendingOnboardingRow>()
@@ -1786,7 +1832,7 @@ export async function invalidateIdentraPendingOnboardingBySubject(
        SET consumed_at=?
        WHERE issuer=? AND subject=? AND consumed_at IS NULL
          AND (? IS NULL OR identra_sid=?)
-         AND (? IS NULL OR created_at<?)
+         AND (? IS NULL OR COALESCE(initiated_at,created_at)<?)
          AND (? IS NULL OR token<>?)`,
     )
     .bind(
@@ -1837,6 +1883,234 @@ export async function hasIdentraProcessedEvent(
     .bind(eventId)
     .first<{ ok: number }>()
   return Boolean(row)
+}
+
+export interface IdentraRevocationFence {
+  sidRevoked: boolean
+  minSecurityVersion: number | null
+  versionRevokedAtMs: number | null
+  subjectProviderCutoffMs: number | null
+  subjectServerRevokedAtMs: number | null
+  grantRevokedAtMs: number | null
+}
+
+export function identraSidRevocationFenceId(
+  issuer: string,
+  sid: string,
+): string {
+  return `fence:sid:${encodeURIComponent(issuer)}:${encodeURIComponent(sid)}`
+}
+
+export function identraSubjectVersionFenceId(
+  issuer: string,
+  subject: string,
+): string {
+  return `fence:sub_ver:${encodeURIComponent(issuer)}:${encodeURIComponent(subject)}`
+}
+
+export function identraSubjectCutoffFenceId(
+  issuer: string,
+  subject: string,
+): string {
+  return `fence:sub_at:${encodeURIComponent(issuer)}:${encodeURIComponent(subject)}`
+}
+
+export function identraGrantRevocationFenceId(
+  issuer: string,
+  subject: string,
+): string {
+  return `fence:grant:${encodeURIComponent(issuer)}:${encodeURIComponent(subject)}`
+}
+
+/** Prepares an idempotent SID revocation fence statement for inclusion in an atomic D1 batch. */
+export function prepareIdentraSidRevocationFence(
+  db: PlatformD1,
+  issuer: string,
+  sid: string,
+  nowIso?: string | number | Date,
+): D1Statement {
+  const now = toIsoString(nowIso)
+  return db
+    .prepare(
+      `INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at)
+       VALUES(?,?,?,?)
+       ON CONFLICT(event_id) DO UPDATE SET
+         processed_at=MAX(identra_processed_events.processed_at,excluded.processed_at)`,
+    )
+    .bind(identraSidRevocationFenceId(issuer, sid), 'fence:sid', issuer, now)
+}
+
+/**
+ * Prepares a monotonic subject security-version revocation fence statement for
+ * atomic D1 batching. Skips writing if the stored link already advanced past
+ * `securityVersion`, preventing stale out-of-order batches from moving the fence.
+ */
+export function prepareIdentraSubjectVersionFence(
+  db: PlatformD1,
+  issuer: string,
+  subject: string,
+  securityVersion: number,
+  nowIso?: string | number | Date,
+): D1Statement {
+  const now = toIsoString(nowIso)
+  const version = Math.max(0, Math.trunc(securityVersion))
+  return db
+    .prepare(
+      `INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at)
+       SELECT ?,?,?,?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM identra_identity_links
+         WHERE issuer=? AND subject=? AND last_security_version>?
+       )
+       ON CONFLICT(event_id) DO UPDATE SET
+         event_type=CAST(MAX(CAST(identra_processed_events.event_type AS INTEGER),CAST(excluded.event_type AS INTEGER)) AS TEXT),
+         processed_at=MAX(identra_processed_events.processed_at,excluded.processed_at)`,
+    )
+    .bind(
+      identraSubjectVersionFenceId(issuer, subject),
+      String(version),
+      issuer,
+      now,
+      issuer,
+      subject,
+      version,
+    )
+}
+
+/** Prepares a monotonic subject timestamp revocation fence statement (non-versioned subject revocations). */
+export function prepareIdentraSubjectCutoffFence(
+  db: PlatformD1,
+  issuer: string,
+  subject: string,
+  providerCutoffMs: number,
+  serverFenceIso?: string | number | Date,
+): D1Statement {
+  const serverIso = toIsoString(serverFenceIso)
+  const cutoff = Math.max(0, Math.trunc(providerCutoffMs))
+  return db
+    .prepare(
+      `INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at)
+       VALUES(?,?,?,?)
+       ON CONFLICT(event_id) DO UPDATE SET
+         event_type=CAST(MAX(CAST(identra_processed_events.event_type AS INTEGER),CAST(excluded.event_type AS INTEGER)) AS TEXT),
+         processed_at=MAX(identra_processed_events.processed_at,excluded.processed_at)`,
+    )
+    .bind(
+      identraSubjectCutoffFenceId(issuer, subject),
+      String(cutoff),
+      issuer,
+      serverIso,
+    )
+}
+
+/**
+ * Prepares a monotonic grant-revocation fence statement for `(issuer, subject)`
+ * so `grant.revoked` is enforced even when no `identra_identity_links` row exists yet.
+ */
+export function prepareIdentraGrantRevocationFence(
+  db: PlatformD1,
+  issuer: string,
+  subject: string,
+  nowIso?: string | number | Date,
+): D1Statement {
+  const now = toIsoString(nowIso)
+  return db
+    .prepare(
+      `INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at)
+       VALUES(?,?,?,?)
+       ON CONFLICT(event_id) DO UPDATE SET
+         processed_at=MAX(identra_processed_events.processed_at,excluded.processed_at)`,
+    )
+    .bind(
+      identraGrantRevocationFenceId(issuer, subject),
+      'fence:grant',
+      issuer,
+      now,
+    )
+}
+
+/** Reads persisted SID, subject, and grant revocation fences for `(issuer, subject, identraSid)` in one query. */
+export async function getIdentraRevocationFence(
+  db: PlatformD1,
+  issuer: string,
+  subject: string,
+  identraSid?: string | null,
+): Promise<IdentraRevocationFence> {
+  const subVerId = identraSubjectVersionFenceId(issuer, subject)
+  const subAtId = identraSubjectCutoffFenceId(issuer, subject)
+  const grantId = identraGrantRevocationFenceId(issuer, subject)
+  const sidId = identraSid
+    ? identraSidRevocationFenceId(issuer, identraSid)
+    : null
+
+  const rows = sidId
+    ? await allRows<{
+        event_id: string
+        event_type: string
+        processed_at: string
+      }>(
+        db
+          .prepare(
+            'SELECT event_id,event_type,processed_at FROM identra_processed_events WHERE event_id IN (?,?,?,?)',
+          )
+          .bind(subVerId, subAtId, grantId, sidId),
+      )
+    : await allRows<{
+        event_id: string
+        event_type: string
+        processed_at: string
+      }>(
+        db
+          .prepare(
+            'SELECT event_id,event_type,processed_at FROM identra_processed_events WHERE event_id IN (?,?,?)',
+          )
+          .bind(subVerId, subAtId, grantId),
+      )
+
+  let sidRevoked = false
+  let minSecurityVersion: number | null = null
+  let versionRevokedAtMs: number | null = null
+  let subjectProviderCutoffMs: number | null = null
+  let subjectServerRevokedAtMs: number | null = null
+  let grantRevokedAtMs: number | null = null
+
+  for (const row of rows) {
+    if (sidId && row.event_id === sidId) {
+      sidRevoked = true
+    } else if (row.event_id === subVerId) {
+      const parsedVer = Number(row.event_type)
+      if (Number.isInteger(parsedVer) && parsedVer > 0) {
+        minSecurityVersion = parsedVer
+      }
+      const parsedTs = Date.parse(row.processed_at)
+      if (Number.isFinite(parsedTs)) {
+        versionRevokedAtMs = parsedTs
+      }
+    } else if (row.event_id === subAtId) {
+      const parsedCutoff = Number(row.event_type)
+      if (Number.isFinite(parsedCutoff) && parsedCutoff > 0) {
+        subjectProviderCutoffMs = parsedCutoff
+      }
+      const parsedTs = Date.parse(row.processed_at)
+      if (Number.isFinite(parsedTs)) {
+        subjectServerRevokedAtMs = parsedTs
+      }
+    } else if (row.event_id === grantId) {
+      const parsedTs = Date.parse(row.processed_at)
+      if (Number.isFinite(parsedTs)) {
+        grantRevokedAtMs = parsedTs
+      }
+    }
+  }
+
+  return {
+    sidRevoked,
+    minSecurityVersion,
+    versionRevokedAtMs,
+    subjectProviderCutoffMs,
+    subjectServerRevokedAtMs,
+    grantRevokedAtMs,
+  }
 }
 
 /** Deletes expired transactions, expired pending onboarding rows, and processed events older than 30 days. */

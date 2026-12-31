@@ -5,11 +5,14 @@ import {
   invalidateIdentraPendingOnboardingBySubject,
   listActiveIdentraSessionsForReconciliation,
   listIdentraLinksForReconciliation,
+  prepareIdentraSidRevocationFence,
+  prepareIdentraSubjectCutoffFence,
+  prepareIdentraSubjectVersionFence,
   pruneIdentraTransientRows,
+  reconcileActiveIdentraIdentityLink,
   revokeIdentraSessionsBySid,
   revokeIdentraSessionsBySubject,
   revokeIdentraSessionsByUserId,
-  updateIdentraIdentityLinkProfile,
   updateIdentraIdentityLinkStatus,
   type IdentraIdentityLinkRecord,
 } from '@chronoframe/platform/identra-sso'
@@ -208,6 +211,15 @@ export async function reconcileIdentraRevocations(
             frozenCount += 1
           }
         }
+        if (state.securityVersion > 0) {
+          await prepareIdentraSubjectVersionFence(
+            db,
+            runtime.issuerUrl,
+            state.sub,
+            state.securityVersion,
+            nowIso,
+          ).run()
+        }
         await invalidateIdentraPendingOnboardingBySubject(
           db,
           runtime.issuerUrl,
@@ -228,36 +240,29 @@ export async function reconcileIdentraRevocations(
         continue
       }
 
-      if (
-        link &&
-        link.status === 'frozen' &&
-        state.securityVersion > link.lastSecurityVersion
-      ) {
-        const unfrozen = await updateIdentraIdentityLinkStatus(db, {
+      if (link && state.securityVersion > link.lastSecurityVersion) {
+        const reconciled = await reconcileActiveIdentraIdentityLink(db, {
           issuer: runtime.issuerUrl,
           subject: state.sub,
-          status: 'active',
           securityVersion: state.securityVersion,
-          expectedStatus: 'frozen',
-          expectedSecurityVersion: link.lastSecurityVersion,
           nowIso,
         })
-        if (unfrozen) {
+        if (reconciled.unfrozen) {
           unfrozenCount += 1
         }
-      } else if (link && state.securityVersion > link.lastSecurityVersion) {
-        await updateIdentraIdentityLinkProfile(db, {
-          issuer: runtime.issuerUrl,
-          subject: state.sub,
-          lastSecurityVersion: state.securityVersion,
-          nowIso,
-        })
       }
 
       if (state.revokedBefore) {
         const cutoffMs = Date.parse(state.revokedBefore)
         if (Number.isFinite(cutoffMs)) {
           const cutoffIso = new Date(cutoffMs).toISOString()
+          await prepareIdentraSubjectCutoffFence(
+            db,
+            runtime.issuerUrl,
+            state.sub,
+            cutoffMs,
+            cutoffIso,
+          ).run()
           await invalidateIdentraPendingOnboardingBySubject(
             db,
             runtime.issuerUrl,
@@ -276,6 +281,12 @@ export async function reconcileIdentraRevocations(
 
     for (const sess of response.sessions) {
       if (sess.active === false) {
+        await prepareIdentraSidRevocationFence(
+          db,
+          runtime.issuerUrl,
+          sess.sid,
+          nowIso,
+        ).run()
         revokedSessions += await revokeIdentraSessionsBySid(
           db,
           runtime.issuerUrl,

@@ -13,6 +13,10 @@ import type { D1Statement, PlatformD1 } from '@chronoframe/platform'
 import {
   getIdentraIdentityLinkBySubject,
   hasIdentraProcessedEvent,
+  prepareIdentraGrantRevocationFence,
+  prepareIdentraSidRevocationFence,
+  prepareIdentraSubjectCutoffFence,
+  prepareIdentraSubjectVersionFence,
   recordIdentraProcessedEvent,
 } from '@chronoframe/platform/identra-sso'
 
@@ -422,18 +426,164 @@ function appendRevokeBySidStatements(
   )
 }
 
-function appendRevokeByUserIdStatements(
+function appendVersionedRevokeBySubjectStatements(
   db: PlatformD1,
   statements: D1Statement[],
-  userId: number,
+  issuer: string,
+  subject: string,
+  eventSecurityVersion: number,
 ): void {
+  if (!subject) return
+  if (eventSecurityVersion <= 0) {
+    appendRevokeBySubjectStatements(db, statements, issuer, subject)
+    return
+  }
   statements.push(
     db
-      .prepare('DELETE FROM platform_auth_sessions WHERE user_id=?')
-      .bind(userId),
+      .prepare(
+        `DELETE FROM platform_auth_sessions
+         WHERE id IN (
+           SELECT session_id FROM identra_session_meta
+           WHERE issuer=? AND subject=?
+             AND (security_version=0 OR security_version<?)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM identra_identity_links
+           WHERE issuer=? AND subject=? AND last_security_version>?
+         )`,
+      )
+      .bind(
+        issuer,
+        subject,
+        eventSecurityVersion,
+        issuer,
+        subject,
+        eventSecurityVersion,
+      ),
+    db
+      .prepare(
+        'DELETE FROM identra_session_meta WHERE issuer=? AND subject=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+      )
+      .bind(issuer, subject),
+  )
+}
+
+function appendVersionedRevokeByLinkUserStatements(
+  db: PlatformD1,
+  statements: D1Statement[],
+  issuer: string,
+  subject: string,
+  eventSecurityVersion: number,
+  userId?: number | null,
+): void {
+  if (eventSecurityVersion <= 0) {
+    statements.push(
+      db
+        .prepare(
+          'DELETE FROM platform_auth_sessions WHERE user_id IN (SELECT user_id FROM identra_identity_links WHERE issuer=? AND subject=?)',
+        )
+        .bind(issuer, subject),
+    )
+    if (userId != null) {
+      statements.push(
+        db
+          .prepare('DELETE FROM platform_auth_sessions WHERE user_id=?')
+          .bind(userId),
+      )
+    }
+    statements.push(
+      db.prepare(
+        'DELETE FROM identra_session_meta WHERE NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+      ),
+    )
+    return
+  }
+  // Transaction-consistent versioned deletion: if stored link already advanced past
+  // `eventSecurityVersion`, delete 0 rows; otherwise delete local, older, and unversioned
+  // sessions while preserving any Identra sessions at or above `eventSecurityVersion`.
+  statements.push(
+    db
+      .prepare(
+        `DELETE FROM platform_auth_sessions
+         WHERE (
+           user_id IN (
+             SELECT user_id FROM identra_identity_links
+             WHERE issuer=? AND subject=? AND last_security_version<=?
+           )
+           OR (
+             ? IS NOT NULL AND user_id=?
+             AND NOT EXISTS (
+               SELECT 1 FROM identra_identity_links
+               WHERE issuer=? AND subject=? AND last_security_version>?
+             )
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM identra_session_meta m
+           WHERE m.session_id=platform_auth_sessions.id
+             AND m.issuer=? AND m.subject=?
+             AND m.security_version>=?
+         )`,
+      )
+      .bind(
+        issuer,
+        subject,
+        eventSecurityVersion,
+        userId ?? null,
+        userId ?? null,
+        issuer,
+        subject,
+        eventSecurityVersion,
+        issuer,
+        subject,
+        eventSecurityVersion,
+      ),
     db.prepare(
       'DELETE FROM identra_session_meta WHERE NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
     ),
+  )
+}
+
+function appendVersionedInvalidatePendingOnboardingStatements(
+  db: PlatformD1,
+  statements: D1Statement[],
+  issuer: string,
+  subject: string,
+  nowIso: string,
+  eventSecurityVersion: number,
+): void {
+  if (!subject) return
+  if (eventSecurityVersion <= 0) {
+    appendInvalidatePendingOnboardingStatements(
+      db,
+      statements,
+      issuer,
+      subject,
+      nowIso,
+    )
+    return
+  }
+  statements.push(
+    db
+      .prepare(
+        `UPDATE identra_pending_onboarding
+         SET consumed_at=?
+         WHERE issuer=? AND subject=? AND consumed_at IS NULL
+           AND (security_version=0 OR security_version<?)
+           AND NOT EXISTS (
+             SELECT 1 FROM identra_identity_links
+             WHERE issuer=? AND subject=? AND last_security_version>?
+           )`,
+      )
+      .bind(
+        nowIso,
+        issuer,
+        subject,
+        eventSecurityVersion,
+        issuer,
+        subject,
+        eventSecurityVersion,
+      ),
   )
 }
 
@@ -534,14 +684,31 @@ export async function applyIdentraWebhookResult(
   const statements: D1Statement[] = []
 
   // Order within the atomic D1 transaction:
-  // 1. Link status/securityVersion update FIRST (so concurrent mintIdentraPlatformSession
-  //    sees the frozen/revoked link after session insert or has its session revoked below),
+  // 1. Link status/securityVersion update & revocation fence FIRST (so concurrent
+  //    mintIdentraPlatformSession sees the frozen/revoked link or revocation fence
+  //    after session insert, or has its session revoked below),
   // 2. Pending onboarding invalidation (including events received before a link exists),
   // 3. Session revocations,
   // 4. Processed-event completion marker LAST (so any error rolls back the entire batch
   //    and leaves the event retryable on redelivery).
+  const eventIatMs = Math.max(0, Math.trunc(event.iat * 1000))
   switch (event.type) {
     case 'session.revoked': {
+      if (event.sid) {
+        statements.push(
+          prepareIdentraSidRevocationFence(db, issuer, event.sid, now),
+        )
+      } else {
+        statements.push(
+          prepareIdentraSubjectCutoffFence(
+            db,
+            issuer,
+            event.sub,
+            eventIatMs,
+            now,
+          ),
+        )
+      }
       appendInvalidatePendingOnboardingStatements(
         db,
         statements,
@@ -564,19 +731,20 @@ export async function applyIdentraWebhookResult(
       break
     }
     case 'grant.revoked': {
-      if (link) {
-        statements.push(
-          db
-            .prepare(
-              `UPDATE identra_identity_links
-               SET status='revoked',
-                   last_security_version=MAX(last_security_version,?),
-                   updated_at=?
-               WHERE issuer=? AND subject=?`,
-            )
-            .bind(nextSecurityVersion, now, issuer, event.sub),
-        )
-      }
+      // Persist grant-revocation fence atomically even when no link row exists yet,
+      // so concurrent pre-revocation callbacks cannot create a surviving binding/session.
+      statements.push(
+        prepareIdentraGrantRevocationFence(db, issuer, event.sub, now),
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET status='revoked',
+                 last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=?`,
+          )
+          .bind(nextSecurityVersion, now, issuer, event.sub),
+      )
       appendInvalidatePendingOnboardingStatements(
         db,
         statements,
@@ -588,211 +756,283 @@ export async function applyIdentraWebhookResult(
       break
     }
     case 'user.sessions_revoked': {
-      if (link) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=? AND last_security_version<?`,
+          )
+          .bind(
+            nextSecurityVersion,
+            now,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+          ),
+      )
+      if (nextSecurityVersion > 0) {
         statements.push(
-          db
-            .prepare(
-              `UPDATE identra_identity_links
-               SET last_security_version=MAX(last_security_version,?),
-                   updated_at=?
-               WHERE issuer=? AND subject=? AND last_security_version<?`,
-            )
-            .bind(
-              nextSecurityVersion,
-              now,
-              issuer,
-              event.sub,
-              nextSecurityVersion,
-            ),
+          prepareIdentraSubjectVersionFence(
+            db,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+            now,
+          ),
+        )
+      } else {
+        statements.push(
+          prepareIdentraSubjectCutoffFence(
+            db,
+            issuer,
+            event.sub,
+            eventIatMs,
+            now,
+          ),
         )
       }
-      appendInvalidatePendingOnboardingStatements(
+      appendVersionedInvalidatePendingOnboardingStatements(
         db,
         statements,
         issuer,
         event.sub,
         now,
+        nextSecurityVersion,
       )
-      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
-      if (link) {
-        appendRevokeByUserIdStatements(db, statements, link.userId)
-      }
+      appendVersionedRevokeBySubjectStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+      )
+      appendVersionedRevokeByLinkUserStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+        link?.userId,
+      )
       break
     }
     case 'user.frozen': {
-      if (link) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET status='frozen',
+                 last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=? AND last_security_version<?`,
+          )
+          .bind(
+            nextSecurityVersion,
+            now,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+          ),
+      )
+      if (nextSecurityVersion > 0) {
         statements.push(
-          db
-            .prepare(
-              `UPDATE identra_identity_links
-               SET status='frozen',
-                   last_security_version=MAX(last_security_version,?),
-                   updated_at=?
-               WHERE issuer=? AND subject=? AND last_security_version<?`,
-            )
-            .bind(
-              nextSecurityVersion,
-              now,
-              issuer,
-              event.sub,
-              nextSecurityVersion,
-            ),
+          prepareIdentraSubjectVersionFence(
+            db,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+            now,
+          ),
         )
       }
-      appendInvalidatePendingOnboardingStatements(
+      appendVersionedInvalidatePendingOnboardingStatements(
         db,
         statements,
         issuer,
         event.sub,
         now,
+        nextSecurityVersion,
       )
-      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
-      if (link) {
-        appendRevokeByUserIdStatements(db, statements, link.userId)
-      }
+      appendVersionedRevokeBySubjectStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+      )
+      appendVersionedRevokeByLinkUserStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+        link?.userId,
+      )
       break
     }
     case 'user.unfrozen': {
-      if (link) {
-        if (link.status === 'frozen') {
-          statements.push(
-            db
-              .prepare(
-                `UPDATE identra_identity_links
-                 SET status='active',
-                     last_security_version=MAX(last_security_version,?),
-                     updated_at=?
-                 WHERE issuer=? AND subject=?
-                   AND status='frozen' AND last_security_version=?`,
-              )
-              .bind(
-                nextSecurityVersion,
-                now,
-                issuer,
-                event.sub,
-                link.lastSecurityVersion,
-              ),
+      // Decide transition from stored row state inside the transaction so concurrent
+      // freezes/profile updates never leave a frozen account stuck or unrevoke a revoked link.
+      statements.push(
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET status=CASE WHEN status='frozen' THEN 'active' ELSE status END,
+                 last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=? AND last_security_version<?`,
           )
-        } else {
-          statements.push(
-            db
-              .prepare(
-                `UPDATE identra_identity_links
-                 SET last_security_version=MAX(last_security_version,?),
-                     updated_at=?
-                 WHERE issuer=? AND subject=? AND last_security_version<?`,
-              )
-              .bind(
-                nextSecurityVersion,
-                now,
-                issuer,
-                event.sub,
-                nextSecurityVersion,
-              ),
-          )
-        }
-      }
+          .bind(
+            nextSecurityVersion,
+            now,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+          ),
+      )
       break
     }
     case 'user.deletion_requested': {
-      if (link) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET status='frozen',
+                 last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=? AND last_security_version<?`,
+          )
+          .bind(
+            nextSecurityVersion,
+            now,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+          ),
+      )
+      if (nextSecurityVersion > 0) {
         statements.push(
-          db
-            .prepare(
-              `UPDATE identra_identity_links
-               SET status='frozen',
-                   last_security_version=MAX(last_security_version,?),
-                   updated_at=?
-               WHERE issuer=? AND subject=? AND last_security_version<?`,
-            )
-            .bind(
-              nextSecurityVersion,
-              now,
-              issuer,
-              event.sub,
-              nextSecurityVersion,
-            ),
+          prepareIdentraSubjectVersionFence(
+            db,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+            now,
+          ),
         )
       }
-      appendInvalidatePendingOnboardingStatements(
+      appendVersionedInvalidatePendingOnboardingStatements(
         db,
         statements,
         issuer,
         event.sub,
         now,
+        nextSecurityVersion,
       )
-      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
-      if (link) {
-        appendRevokeByUserIdStatements(db, statements, link.userId)
-      }
+      appendVersionedRevokeBySubjectStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+      )
+      appendVersionedRevokeByLinkUserStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+        link?.userId,
+      )
       break
     }
     case 'user.deleted': {
-      if (link) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET status='revoked',
+                 last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=? AND last_security_version<?`,
+          )
+          .bind(
+            nextSecurityVersion,
+            now,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+          ),
+      )
+      if (nextSecurityVersion > 0) {
         statements.push(
-          db
-            .prepare(
-              `UPDATE identra_identity_links
-               SET status='revoked',
-                   last_security_version=MAX(last_security_version,?),
-                   updated_at=?
-               WHERE issuer=? AND subject=? AND last_security_version<?`,
-            )
-            .bind(
-              nextSecurityVersion,
-              now,
-              issuer,
-              event.sub,
-              nextSecurityVersion,
-            ),
+          prepareIdentraSubjectVersionFence(
+            db,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+            now,
+          ),
         )
       }
-      appendInvalidatePendingOnboardingStatements(
+      appendVersionedInvalidatePendingOnboardingStatements(
         db,
         statements,
         issuer,
         event.sub,
         now,
+        nextSecurityVersion,
       )
-      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
-      if (link) {
-        appendRevokeByUserIdStatements(db, statements, link.userId)
-      }
+      appendVersionedRevokeBySubjectStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+      )
+      appendVersionedRevokeByLinkUserStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        nextSecurityVersion,
+        link?.userId,
+      )
       break
     }
     case 'user.email_changed': {
-      if (link) {
-        const nextEmail =
-          typeof event.data?.email === 'string' && event.data.email.trim()
-            ? event.data.email.trim().toLowerCase()
-            : undefined
-        const nextEmailVerified =
-          typeof event.data?.emailVerified === 'boolean'
-            ? event.data.emailVerified
-            : undefined
-        statements.push(
-          db
-            .prepare(
-              `UPDATE identra_identity_links
-               SET external_email=CASE WHEN ?=1 THEN ? ELSE external_email END,
-                   external_email_verified=CASE WHEN ?=1 THEN ? ELSE external_email_verified END,
-                   last_security_version=MAX(last_security_version,?),
-                   updated_at=?
-               WHERE issuer=? AND subject=? AND last_security_version<?`,
-            )
-            .bind(
-              nextEmail !== undefined ? 1 : 0,
-              nextEmail ?? null,
-              nextEmailVerified !== undefined ? 1 : 0,
-              nextEmailVerified ? 1 : 0,
-              nextSecurityVersion,
-              now,
-              issuer,
-              event.sub,
-              nextSecurityVersion,
-            ),
-        )
-      }
+      const nextEmail =
+        typeof event.data?.email === 'string' && event.data.email.trim()
+          ? event.data.email.trim().toLowerCase()
+          : undefined
+      const nextEmailVerified =
+        typeof event.data?.emailVerified === 'boolean'
+          ? event.data.emailVerified
+          : undefined
+      statements.push(
+        db
+          .prepare(
+            `UPDATE identra_identity_links
+             SET external_email=CASE WHEN ?=1 THEN ? ELSE external_email END,
+                 external_email_verified=CASE WHEN ?=1 THEN ? ELSE external_email_verified END,
+                 last_security_version=MAX(last_security_version,?),
+                 updated_at=?
+             WHERE issuer=? AND subject=? AND last_security_version<?`,
+          )
+          .bind(
+            nextEmail !== undefined ? 1 : 0,
+            nextEmail ?? null,
+            nextEmailVerified !== undefined ? 1 : 0,
+            nextEmailVerified ? 1 : 0,
+            nextSecurityVersion,
+            now,
+            issuer,
+            event.sub,
+            nextSecurityVersion,
+          ),
+      )
       break
     }
   }

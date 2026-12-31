@@ -82,7 +82,7 @@ export default defineIdentraHandler(async (event) => {
       codeVerifier: transaction.codeVerifier,
       returnTo,
       initiatorUserId: session.userId,
-      createdAt: new Date(transaction.createdAt * 1000),
+      createdAt: new Date(),
       expiresAt: new Date(transaction.expiresAt * 1000),
     })
     await setIdentraTxBindingCookie(event, txBindingSecret, {

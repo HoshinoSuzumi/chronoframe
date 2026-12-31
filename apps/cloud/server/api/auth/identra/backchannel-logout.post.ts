@@ -2,6 +2,8 @@ import type { D1Statement } from '@chronoframe/platform'
 import {
   hasIdentraProcessedEvent,
   identraSsoRuntimeConfig,
+  prepareIdentraSidRevocationFence,
+  prepareIdentraSubjectCutoffFence,
 } from '@chronoframe/platform/identra-sso'
 import {
   defineEventHandler,
@@ -121,8 +123,19 @@ export default defineEventHandler(async (event) => {
       return { ok: true, deduplicated: true }
     }
 
+    const nowIso = new Date().toISOString()
     const statements: D1Statement[] = []
     if (verified.sessionId) {
+      // Persist SID revocation fence BEFORE deleting sessions so any concurrent
+      // mintIdentraPlatformSession sees the fence post-insert or is deleted below.
+      statements.push(
+        prepareIdentraSidRevocationFence(
+          db,
+          runtime.issuerUrl,
+          verified.sessionId,
+          nowIso,
+        ),
+      )
       if (verified.subject) {
         statements.push(
           db
@@ -151,6 +164,17 @@ export default defineEventHandler(async (event) => {
         )
       }
     } else if (verified.subject) {
+      // Persist subject-wide logout fence BEFORE deleting sessions so any in-flight
+      // login predating this logout cannot mint a surviving session.
+      statements.push(
+        prepareIdentraSubjectCutoffFence(
+          db,
+          runtime.issuerUrl,
+          verified.subject,
+          Math.max(0, Math.trunc(verified.issuedAt * 1000)),
+          nowIso,
+        ),
+      )
       statements.push(
         db
           .prepare(
@@ -172,12 +196,7 @@ export default defineEventHandler(async (event) => {
         .prepare(
           'INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at) VALUES(?,?,?,?)',
         )
-        .bind(
-          eventId,
-          'backchannel_logout',
-          runtime.issuerUrl,
-          new Date().toISOString(),
-        ),
+        .bind(eventId, 'backchannel_logout', runtime.issuerUrl, nowIso),
     )
 
     try {

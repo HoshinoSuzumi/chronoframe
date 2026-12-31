@@ -3,9 +3,11 @@ import {
   consumeIdentraPendingOnboarding,
   getIdentraIdentityLinkBySubject,
   getIdentraIdentityLinkByUserId,
+  getIdentraRevocationFence,
   getValidIdentraPendingOnboarding,
   identraSsoRuntimeConfig,
   invalidateIdentraPendingOnboardingBySubject,
+  updateIdentraIdentityLinkStatus,
   upsertIdentraIdentityLink,
   type IdentraIdentityLinkRecord,
 } from '@chronoframe/platform/identra-sso'
@@ -19,6 +21,7 @@ import {
   checkIdentraRateLimit,
   clearOnboardingEmailCodes,
   defineIdentraHandler,
+  isIdentraGrantRevokedForInitiation,
   loadIdentraConflictUserState,
   mintIdentraPlatformSession,
   resolveIdentraEncryptionSecret,
@@ -75,6 +78,43 @@ function assertClaimLinksEligible(
       'Onboarding session has been superseded',
     )
   }
+}
+
+function mapUpsertConfigError(
+  error: IdentraSsoConfigError,
+): IdentraRouteError | null {
+  if (error.code === 'already_linked') {
+    return new IdentraRouteError(
+      409,
+      'email_already_bound',
+      'Account is already linked to another identity',
+    )
+  }
+  if (error.code === 'already_bound_other') {
+    return new IdentraRouteError(
+      409,
+      'already_bound_other',
+      'Identity is already linked to another account',
+    )
+  }
+  if (error.code === 'account_frozen') {
+    return new IdentraRouteError(403, 'account_frozen', 'Account is frozen')
+  }
+  if (error.code === 'account_revoked') {
+    return new IdentraRouteError(
+      403,
+      'account_revoked',
+      'Identity link has been revoked',
+    )
+  }
+  if (error.code === 'link_state_changed') {
+    return new IdentraRouteError(
+      410,
+      'onboarding_expired',
+      'Onboarding session has been superseded',
+    )
+  }
+  return null
 }
 
 export default defineIdentraHandler(async (event) => {
@@ -347,9 +387,10 @@ export default defineIdentraHandler(async (event) => {
 
   // 3. Re-check link eligibility, atomically consume onboarding token (+ backup code if used),
   //    invalidate sibling pending claims, conditionally upsert link, and mint session.
-  const [commitForUser, commitForSubject] = await Promise.all([
+  const [commitForUser, commitForSubject, preCommitFence] = await Promise.all([
     getIdentraIdentityLinkByUserId(db, onboarding.issuer, conflict.id),
     getIdentraIdentityLinkBySubject(db, onboarding.issuer, onboarding.subject),
+    getIdentraRevocationFence(db, onboarding.issuer, onboarding.subject),
   ])
   assertClaimLinksEligible(
     commitForUser,
@@ -358,6 +399,19 @@ export default defineIdentraHandler(async (event) => {
     onboarding.subject,
     onboarding.securityVersion,
   )
+  const onboardingInitiatedAt = onboarding.initiatedAt ?? onboarding.createdAt
+  if (
+    isIdentraGrantRevokedForInitiation(
+      preCommitFence.grantRevokedAtMs,
+      onboardingInitiatedAt,
+    )
+  ) {
+    throw new IdentraRouteError(
+      403,
+      'account_revoked',
+      'Identity link has been revoked',
+    )
+  }
 
   let consumed = onboarding
   if (preparedBackupCode) {
@@ -430,6 +484,7 @@ export default defineIdentraHandler(async (event) => {
         lastSecurityVersion: commitForSubject.lastSecurityVersion,
       }
     : null
+  const consumedInitiatedAt = consumed.initiatedAt ?? consumed.createdAt
 
   try {
     await upsertIdentraIdentityLink(db, {
@@ -446,39 +501,96 @@ export default defineIdentraHandler(async (event) => {
     })
   } catch (error) {
     if (error instanceof IdentraSsoConfigError) {
-      if (error.code === 'already_linked') {
-        throw new IdentraRouteError(
-          409,
-          'email_already_bound',
-          'Account is already linked to another identity',
-        )
-      }
-      if (error.code === 'already_bound_other') {
-        throw new IdentraRouteError(
-          409,
-          'already_bound_other',
-          'Identity is already linked to another account',
-        )
-      }
-      if (error.code === 'account_frozen') {
-        throw new IdentraRouteError(403, 'account_frozen', 'Account is frozen')
-      }
-      if (error.code === 'account_revoked') {
-        throw new IdentraRouteError(
-          403,
-          'account_revoked',
-          'Identity link has been revoked',
-        )
-      }
       if (error.code === 'link_state_changed') {
-        throw new IdentraRouteError(
-          410,
-          'onboarding_expired',
-          'Onboarding session has been superseded',
+        const [latestForUser, latestForSubject] = await Promise.all([
+          getIdentraIdentityLinkByUserId(
+            db,
+            consumed.issuer,
+            consumed.conflictUserId!,
+          ),
+          getIdentraIdentityLinkBySubject(
+            db,
+            consumed.issuer,
+            consumed.subject,
+          ),
+        ])
+        assertClaimLinksEligible(
+          latestForUser,
+          latestForSubject,
+          consumed.conflictUserId!,
+          consumed.subject,
+          consumed.securityVersion,
         )
+        const idempotentEligible =
+          latestForSubject !== null &&
+          latestForSubject.userId === consumed.conflictUserId! &&
+          latestForSubject.subject === consumed.subject &&
+          latestForSubject.status === 'active' &&
+          latestForSubject.lastSecurityVersion <= consumed.securityVersion
+        if (!idempotentEligible) {
+          throw new IdentraRouteError(
+            410,
+            'onboarding_expired',
+            'Onboarding session has been superseded',
+          )
+        }
+        if (latestForSubject.lastSecurityVersion < consumed.securityVersion) {
+          try {
+            await upsertIdentraIdentityLink(db, {
+              issuer: consumed.issuer,
+              subject: consumed.subject,
+              userId: consumed.conflictUserId!,
+              externalEmail: consumed.externalEmail,
+              externalEmailVerified: consumed.externalEmailVerified,
+              externalName: consumed.externalName,
+              externalAvatarUrl: consumed.externalAvatarUrl,
+              status: 'active',
+              lastSecurityVersion: consumed.securityVersion,
+              expectedExisting: {
+                status: latestForSubject.status,
+                lastSecurityVersion: latestForSubject.lastSecurityVersion,
+              },
+            })
+          } catch (retryError) {
+            if (retryError instanceof IdentraSsoConfigError) {
+              const mapped = mapUpsertConfigError(retryError)
+              if (mapped) throw mapped
+            }
+            throw retryError
+          }
+        }
+      } else {
+        const mapped = mapUpsertConfigError(error)
+        if (mapped) throw mapped
+        throw error
       }
+    } else {
+      throw error
     }
-    throw error
+  }
+
+  const postCommitFence = await getIdentraRevocationFence(
+    db,
+    consumed.issuer,
+    consumed.subject,
+  )
+  if (
+    isIdentraGrantRevokedForInitiation(
+      postCommitFence.grantRevokedAtMs,
+      consumedInitiatedAt,
+    )
+  ) {
+    await updateIdentraIdentityLinkStatus(db, {
+      issuer: consumed.issuer,
+      subject: consumed.subject,
+      status: 'revoked',
+      expectedStatus: 'active',
+    }).catch(() => undefined)
+    throw new IdentraRouteError(
+      403,
+      'account_revoked',
+      'Identity link has been revoked',
+    )
   }
 
   await mintIdentraPlatformSession(event, auth, db, {
@@ -487,6 +599,7 @@ export default defineIdentraHandler(async (event) => {
     subject: consumed.subject,
     identraSid: consumed.identraSid,
     authTime: consumed.authTime,
+    initiatedAt: consumedInitiatedAt,
     acr: consumed.acr,
     amr: consumed.amr,
     securityVersion: consumed.securityVersion,

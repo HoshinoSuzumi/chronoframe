@@ -16,6 +16,7 @@ import {
 import type { PlatformD1 } from '@chronoframe/platform'
 import {
   getIdentraIdentityLinkBySubject,
+  getIdentraRevocationFence,
   insertIdentraSessionMeta,
   type IdentraSsoRuntimeConfig,
 } from '@chronoframe/platform/identra-sso'
@@ -592,10 +593,39 @@ function extractBetterAuthErrorCode(error: unknown): string {
   return ''
 }
 
+function parseOptionalTimestampMs(
+  value: string | number | Date | null | undefined,
+): number | null {
+  if (value === null || value === undefined) return null
+  const ms =
+    value instanceof Date
+      ? value.getTime()
+      : typeof value === 'number'
+        ? value
+        : Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
+}
+
+/**
+ * Checks whether a persisted `grant.revoked` fence invalidates an authorization
+ * initiated at `initiatedAt` (strictly comparing initiation time, never provider
+ * `authTime`, so post-revocation re-consent that reuses an IdP session succeeds).
+ */
+export function isIdentraGrantRevokedForInitiation(
+  grantRevokedAtMs: number | null,
+  initiatedAt: string | number | Date | null | undefined,
+): boolean {
+  if (grantRevokedAtMs === null) return false
+  const initiatedAtMs = parseOptionalTimestampMs(initiatedAt)
+  if (initiatedAtMs === null) return true
+  return initiatedAtMs <= grantRevokedAtMs
+}
+
 /**
  * Mints a Better Auth session through `ctx.internalAdapter.createSession` (running
  * all ChronoFrame `databaseHooks.session.create` checks & default workspace provisioning),
- * records `identra_session_meta`, and sets the signed `__Host-chronoframe-auth` cookie.
+ * records `identra_session_meta`, verifies link status and subject/SID revocation fences,
+ * and sets the signed `__Host-chronoframe-auth` cookie.
  */
 export async function mintIdentraPlatformSession(
   event: H3Event,
@@ -607,6 +637,8 @@ export async function mintIdentraPlatformSession(
     subject: string
     identraSid?: string | null
     authTime?: number | null
+    issuedAt?: number | null
+    initiatedAt?: string | number | Date | null
     acr?: string | null
     amr?: readonly string[] | null
     securityVersion?: number
@@ -681,14 +713,20 @@ export async function mintIdentraPlatformSession(
     throw error
   }
 
-  // Re-check the identity link AFTER inserting session + meta (paired with
-  // status-before-revocation writes in webhook/reconcile) so a concurrent freeze
-  // or revocation cannot leave a usable authenticated session behind.
-  const activeLink = await getIdentraIdentityLinkBySubject(
-    db,
-    input.issuer,
-    input.subject,
-  )
+  // Re-check the identity link AND persisted subject/SID revocation fences AFTER
+  // inserting session + meta (paired with fence/status-before-revocation writes
+  // in webhook/backchannel-logout/reconcile) so a concurrent freeze, unlink,
+  // user.sessions_revoked, session.revoked, or back-channel logout cannot leave
+  // a usable authenticated session behind.
+  const [activeLink, fence] = await Promise.all([
+    getIdentraIdentityLinkBySubject(db, input.issuer, input.subject),
+    getIdentraRevocationFence(
+      db,
+      input.issuer,
+      input.subject,
+      input.identraSid ?? null,
+    ),
+  ])
   if (
     !activeLink ||
     activeLink.userId !== input.userId ||
@@ -702,6 +740,84 @@ export async function mintIdentraPlatformSession(
       403,
       'account_revoked',
       'Account link is no longer active',
+    )
+  }
+
+  const incomingVersion =
+    input.securityVersion !== undefined
+      ? Math.max(0, Math.trunc(input.securityVersion))
+      : 0
+  const initiatedAtMs = parseOptionalTimestampMs(input.initiatedAt)
+  const tokenTimeMs =
+    input.authTime != null && Number.isFinite(input.authTime)
+      ? Math.trunc(input.authTime * 1000)
+      : input.issuedAt != null && Number.isFinite(input.issuedAt)
+        ? Math.trunc(input.issuedAt * 1000)
+        : null
+
+  let revokedByFence =
+    fence.sidRevoked ||
+    isIdentraGrantRevokedForInitiation(fence.grantRevokedAtMs, initiatedAtMs)
+  if (
+    !revokedByFence &&
+    fence.minSecurityVersion !== null &&
+    fence.minSecurityVersion > 0
+  ) {
+    if (incomingVersion > 0) {
+      if (incomingVersion < fence.minSecurityVersion) {
+        revokedByFence = true
+      }
+    } else if (fence.versionRevokedAtMs !== null) {
+      // Absent securityVersion defaults to 0: still fence identities initiated
+      // before/at the revocation while permitting fresh post-revocation logins.
+      if (initiatedAtMs !== null) {
+        if (initiatedAtMs <= fence.versionRevokedAtMs) {
+          revokedByFence = true
+        }
+      } else if (tokenTimeMs !== null) {
+        if (tokenTimeMs <= fence.versionRevokedAtMs) {
+          revokedByFence = true
+        }
+      } else {
+        revokedByFence = true
+      }
+    }
+  }
+  if (
+    !revokedByFence &&
+    (fence.subjectProviderCutoffMs !== null ||
+      fence.subjectServerRevokedAtMs !== null)
+  ) {
+    if (initiatedAtMs !== null) {
+      if (
+        (fence.subjectServerRevokedAtMs !== null &&
+          initiatedAtMs <= fence.subjectServerRevokedAtMs) ||
+        (tokenTimeMs !== null &&
+          fence.subjectProviderCutoffMs !== null &&
+          tokenTimeMs < fence.subjectProviderCutoffMs)
+      ) {
+        revokedByFence = true
+      }
+    } else if (tokenTimeMs !== null) {
+      if (
+        (fence.subjectProviderCutoffMs !== null &&
+          tokenTimeMs <= fence.subjectProviderCutoffMs) ||
+        (fence.subjectServerRevokedAtMs !== null &&
+          tokenTimeMs <= fence.subjectServerRevokedAtMs)
+      ) {
+        revokedByFence = true
+      }
+    } else {
+      revokedByFence = true
+    }
+  }
+
+  if (revokedByFence) {
+    await cleanupMintedSession()
+    throw new IdentraRouteError(
+      403,
+      'account_revoked',
+      'Session has been revoked',
     )
   }
 

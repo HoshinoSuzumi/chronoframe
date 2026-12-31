@@ -12,8 +12,10 @@ import {
   createIdentraPendingOnboarding,
   getIdentraIdentityLinkBySubject,
   getIdentraIdentityLinkByUserId,
+  getIdentraRevocationFence,
   identraSsoRuntimeConfig,
   updateIdentraIdentityLinkProfile,
+  updateIdentraIdentityLinkStatus,
   upsertIdentraIdentityLink,
 } from '@chronoframe/platform/identra-sso'
 import {
@@ -37,6 +39,7 @@ import {
   clearIdentraTxBindingCookie,
   createIdentraPlatformUser,
   getIdentraClient,
+  isIdentraGrantRevokedForInitiation,
   loadIdentraConflictUserState,
   mintIdentraPlatformSession,
   resolveIdentraAllowInsecure,
@@ -237,6 +240,16 @@ export default defineEventHandler(async (event) => {
       }
     }
 
+    const preLinkFence = await getIdentraRevocationFence(db, issuer, subject)
+    if (
+      isIdentraGrantRevokedForInitiation(
+        preLinkFence.grantRevokedAtMs,
+        tx.createdAt,
+      )
+    ) {
+      return redirectError('account_revoked')
+    }
+
     try {
       await upsertIdentraIdentityLink(db, {
         issuer,
@@ -271,6 +284,22 @@ export default defineEventHandler(async (event) => {
         }
       }
       return redirectError('callback_failed')
+    }
+
+    const postLinkFence = await getIdentraRevocationFence(db, issuer, subject)
+    if (
+      isIdentraGrantRevokedForInitiation(
+        postLinkFence.grantRevokedAtMs,
+        tx.createdAt,
+      )
+    ) {
+      await updateIdentraIdentityLinkStatus(db, {
+        issuer,
+        subject,
+        status: 'revoked',
+        expectedStatus: 'active',
+      }).catch(() => undefined)
+      return redirectError('account_revoked')
     }
 
     return sendRedirect(
@@ -322,6 +351,8 @@ export default defineEventHandler(async (event) => {
         subject,
         identraSid: identity.sessionId ?? null,
         authTime: identity.authTime ?? null,
+        issuedAt: identity.issuedAt,
+        initiatedAt: tx.createdAt,
         acr: identity.acr ?? null,
         amr: identity.amr,
         securityVersion,
@@ -335,7 +366,23 @@ export default defineEventHandler(async (event) => {
     return sendRedirect(event, returnTo, 302)
   }
 
-  // Unbound `(issuer, subject)` — require email and NEVER auto-merge on email collision.
+  // Unbound `(issuer, subject)` — reject pre-revocation grant authorizations before
+  // creating users/pending claims, require email, and NEVER auto-merge on email collision.
+  const preProvisionFence = await getIdentraRevocationFence(
+    db,
+    issuer,
+    subject,
+    identity.sessionId ?? null,
+  )
+  if (
+    isIdentraGrantRevokedForInitiation(
+      preProvisionFence.grantRevokedAtMs,
+      tx.createdAt,
+    )
+  ) {
+    return redirectError('account_revoked')
+  }
+
   if (!externalEmail) {
     return redirectError('missing_email')
   }
@@ -380,6 +427,7 @@ export default defineEventHandler(async (event) => {
       mode: 'claim',
       conflictUserId,
       returnTo,
+      initiatedAt: tx.createdAt,
       expiresAt: new Date(Date.now() + ONBOARDING_TTL_MS),
     })
 
@@ -434,12 +482,33 @@ export default defineEventHandler(async (event) => {
       lastSecurityVersion: securityVersion,
       expectedExisting: null,
     })
+    const postProvisionFence = await getIdentraRevocationFence(
+      db,
+      issuer,
+      subject,
+    )
+    if (
+      isIdentraGrantRevokedForInitiation(
+        postProvisionFence.grantRevokedAtMs,
+        tx.createdAt,
+      )
+    ) {
+      await updateIdentraIdentityLinkStatus(db, {
+        issuer,
+        subject,
+        status: 'revoked',
+        expectedStatus: 'active',
+      }).catch(() => undefined)
+      return redirectError('account_revoked')
+    }
     await mintIdentraPlatformSession(event, await cloudAccount(event), db, {
       userId: createdUser.id,
       issuer,
       subject,
       identraSid: identity.sessionId ?? null,
       authTime: identity.authTime ?? null,
+      issuedAt: identity.issuedAt,
+      initiatedAt: tx.createdAt,
       acr: identity.acr ?? null,
       amr: identity.amr,
       securityVersion,

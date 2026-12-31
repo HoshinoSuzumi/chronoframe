@@ -81,6 +81,7 @@ CREATE TABLE identra_pending_onboarding (
   mode TEXT NOT NULL DEFAULT 'claim' CHECK (mode IN ('claim')),
   conflict_user_id INTEGER REFERENCES platform_users(id) ON DELETE CASCADE,
   return_to TEXT NOT NULL DEFAULT '/workspace',
+  initiated_at TEXT,
   expires_at TEXT NOT NULL,
   consumed_at TEXT,
   created_at TEXT NOT NULL

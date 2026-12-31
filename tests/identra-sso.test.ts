@@ -907,6 +907,7 @@ async function createCloudIdentraHarness() {
   }
 
   let nextBatchFailure: Error | null = null
+  let beforeInsertLinkOnce: (() => Promise<void>) | null = null
   const routeDb = new Proxy(db, {
     get(target, prop, receiver) {
       if (prop === 'batch') {
@@ -917,6 +918,46 @@ async function createCloudIdentraHarness() {
             throw error
           }
           return target.batch(statements)
+        }
+      }
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          const stmt = target.prepare(sql)
+          if (
+            !beforeInsertLinkOnce ||
+            !sql.includes('INSERT INTO identra_identity_links')
+          ) {
+            return stmt
+          }
+          return new Proxy(stmt, {
+            get(sTarget, sProp, sReceiver) {
+              if (sProp === 'bind') {
+                return (...values: (string | number | null)[]) => {
+                  const bound = sTarget.bind(...values)
+                  return new Proxy(bound, {
+                    get(bTarget, bProp, bReceiver) {
+                      if (bProp === 'first') {
+                        return async <T>() => {
+                          if (beforeInsertLinkOnce) {
+                            const hook = beforeInsertLinkOnce
+                            beforeInsertLinkOnce = null
+                            await hook()
+                          }
+                          return bTarget.first<T>()
+                        }
+                      }
+                      const bVal = Reflect.get(bTarget, bProp, bReceiver)
+                      return typeof bVal === 'function'
+                        ? bVal.bind(bTarget)
+                        : bVal
+                    },
+                  })
+                }
+              }
+              const sVal = Reflect.get(sTarget, sProp, sReceiver)
+              return typeof sVal === 'function' ? sVal.bind(sTarget) : sVal
+            },
+          })
         }
       }
       const value = Reflect.get(target, prop, receiver)
@@ -1323,6 +1364,9 @@ async function createCloudIdentraHarness() {
     createVerifiedLocalUser,
     setNextBatchFailure: (error: Error | null) => {
       nextBatchFailure = error
+    },
+    setBeforeInsertLinkOnce: (hook: (() => Promise<void>) | null) => {
+      beforeInsertLinkOnce = hook
     },
     dispose: async () => {
       setIdentraFetchForTest(null)
@@ -3586,7 +3630,12 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       webhookSecret: `${WEBHOOK_SECRET_CURRENT}\n${WEBHOOK_SECRET_PREVIOUS}`,
     })
 
-    const loginSub = async (sub: string, email: string, sid: string) => {
+    const loginSub = async (
+      sub: string,
+      email: string,
+      sid: string,
+      securityVersion = 1,
+    ) => {
       const jar = new CookieJar()
       const s = await h.request('/api/auth/identra/login', { jar })
       const cb = provider.authorize(s.headers.get('location')!, {
@@ -3594,9 +3643,11 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
         email,
         emailVerified: true,
         sid,
-        securityVersion: 1,
+        securityVersion,
       })
-      assert.equal((await h.request(cb, { jar })).status, 302)
+      const cbRes = await h.request(cb, { jar })
+      assert.equal(cbRes.status, 302)
+      assert.equal(cbRes.headers.get('location'), '/workspace')
       return jar
     }
 
@@ -3758,6 +3809,12 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       'usr_wh_main_01',
       'wh-main@example.com',
       'ses_wh_3',
+      3,
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: whJar3.header() }),
+      }),
     )
     const frozenRes = await postSignedWebhook(
       makeEvent('user.frozen', { securityVersion: 5 }),
@@ -3839,6 +3896,12 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       'usr_wh_main_01',
       'wh-main@example.com',
       'ses_wh_4',
+      7,
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: whJar4.header() }),
+      }),
     )
     const delReqRes = await postSignedWebhook(
       makeEvent('user.deletion_requested', { securityVersion: 8 }),
@@ -5992,4 +6055,1042 @@ test('14. Frontend regressions: complete.vue blocks submit while sending code (#
   assert.equal(loggedOutVisit.shouldAutoRedirectIdentra(), false)
   assert.equal(loggedOutVisit.isLoggedOut, true)
   assert.equal(loggedOutVisit.isManualSso, false)
+})
+
+/* ========================================================================== */
+/* 15. Round-2 Security & Concurrency Regressions                             */
+/* ========================================================================== */
+
+test('15. Round-2 regressions: subject/SID revocation fences, in-tx unfreeze state transition, conditional UPDATE on expectedExisting, and idempotent onboarding recovery-code completion', async () => {
+  const h = await createCloudIdentraHarness()
+  const provider = createMockIdentraProvider()
+  try {
+    setIdentraFetchForTest(provider.mockFetch)
+    await h.enableIdentraSso({ mode: 'optional' })
+    const auth = h.createAuth()
+    const nowSec = Math.floor(Date.now() / 1000)
+
+    const loginFresh = async (
+      sub: string,
+      email: string,
+      sid: string,
+      securityVersion = 2,
+    ) => {
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(s.headers.get('location')!, {
+        sub,
+        email,
+        emailVerified: true,
+        sid,
+        securityVersion,
+      })
+      const cbRes = await h.request(cb, { jar })
+      assert.equal(cbRes.status, 302)
+      assert.equal(cbRes.headers.get('location'), '/workspace')
+      return jar
+    }
+
+    const postWebhook = (payload: Record<string, unknown>) => {
+      const signed = provider.signWebhook(payload, WEBHOOK_SECRET_CURRENT)
+      return h.request('/api/auth/identra/webhook', {
+        method: 'POST',
+        includeOrigin: false,
+        headers: signed.headers,
+        body: signed.rawBody,
+      })
+    }
+
+    const attemptMint = async (input: {
+      userId: number
+      subject: string
+      identraSid?: string | null
+      securityVersion?: number
+      initiatedAt?: string | Date | number | null
+      authTime?: number | null
+    }) => {
+      let caught: unknown = null
+      let mintedSessionId: number | null = null
+      const miniApp = h3.createApp()
+      miniApp.use(
+        h3.defineEventHandler(async (event) => {
+          try {
+            const minted = await identraUtils.mintIdentraPlatformSession(
+              event,
+              h.createAuth(),
+              h.db,
+              {
+                userId: input.userId,
+                issuer: ISSUER_URL,
+                subject: input.subject,
+                identraSid: input.identraSid ?? null,
+                securityVersion: input.securityVersion,
+                initiatedAt: input.initiatedAt,
+                authTime: input.authTime ?? null,
+                encryptionSecret: h.storageSecret,
+              },
+            )
+            mintedSessionId = minted.sessionId
+            return { ok: true }
+          } catch (error) {
+            caught = error
+            return { ok: false }
+          }
+        }),
+      )
+      const response = await h3.toWebHandler(miniApp)(
+        new Request(`${PORTAL_ORIGIN}/internal-fence-probe`),
+      )
+      return { response, caught, mintedSessionId }
+    }
+
+    // 15a. Revocation fence on mintIdentraPlatformSession (user.sessions_revoked, absent version=0, session.revoked, BCL)
+    await loginFresh(
+      'usr_fence_01',
+      'fence-01@example.com',
+      'ses_fence_init',
+      2,
+    )
+    const fenceUser = await h.db
+      .prepare(
+        "SELECT id FROM platform_users WHERE email='fence-01@example.com'",
+      )
+      .first<{ id: number }>()
+    assert.ok(fenceUser)
+
+    // user.sessions_revoked v3 keeps link active at v3 while fencing older identity v2
+    const srVerRes = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_fence_ver_${randomBytes(6).toString('hex')}`,
+      type: 'user.sessions_revoked',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_fence_01',
+      securityVersion: 3,
+    })
+    assert.equal(srVerRes.status, 200)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_fence_01',
+        )
+      )?.status,
+      'active',
+    )
+
+    const staleVerMint = await attemptMint({
+      userId: fenceUser.id,
+      subject: 'usr_fence_01',
+      identraSid: 'ses_stale_ver_2',
+      securityVersion: 2,
+    })
+    assert.ok(staleVerMint.caught instanceof identraUtils.IdentraRouteError)
+    assert.equal(staleVerMint.caught.statusCode, 403)
+    assert.equal(staleVerMint.caught.code, 'account_revoked')
+    assert.equal(
+      staleVerMint.response.headers
+        .getSetCookie()
+        .find((c) => c.startsWith('__Host-chronoframe-auth=')),
+      undefined,
+    )
+    assert.equal(
+      await h.db
+        .prepare('SELECT id FROM platform_auth_sessions WHERE user_id=?')
+        .bind(fenceUser.id)
+        .first(),
+      null,
+      'Fenced session row must be cleaned up',
+    )
+
+    // Absent securityVersion (defaults to 0): pre-revocation login is fenced, post-revocation login succeeds
+    const preRevokeAbsentMint = await attemptMint({
+      userId: fenceUser.id,
+      subject: 'usr_fence_01',
+      identraSid: 'ses_absent_old',
+      securityVersion: 0,
+      initiatedAt: new Date(Date.now() - 10_000).toISOString(),
+    })
+    assert.ok(
+      preRevokeAbsentMint.caught instanceof identraUtils.IdentraRouteError,
+    )
+    assert.equal(preRevokeAbsentMint.caught.code, 'account_revoked')
+
+    const postRevokeAbsentMint = await attemptMint({
+      userId: fenceUser.id,
+      subject: 'usr_fence_01',
+      identraSid: 'ses_absent_fresh',
+      securityVersion: 0,
+      initiatedAt: new Date(Date.now() + 10_000).toISOString(),
+    })
+    assert.equal(postRevokeAbsentMint.caught, null)
+    assert.ok(postRevokeAbsentMint.mintedSessionId)
+
+    // session.revoked & SID-scoped Back-Channel Logout fence specific SIDs even when link stays active & version unchanged
+    const sidWhRes = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_fence_sid_${randomBytes(6).toString('hex')}`,
+      type: 'session.revoked',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_fence_01',
+      sid: 'ses_fenced_by_webhook',
+      securityVersion: 3,
+    })
+    assert.equal(sidWhRes.status, 200)
+
+    const bclSidToken = provider.signLogoutToken({
+      sub: 'usr_fence_01',
+      sid: 'ses_fenced_by_bcl',
+      jti: `bcl_fence_sid_${randomBytes(6).toString('hex')}`,
+    })
+    const bclSidRes = await h.request('/api/auth/identra/backchannel-logout', {
+      method: 'POST',
+      includeOrigin: false,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ logout_token: bclSidToken }).toString(),
+    })
+    assert.equal(bclSidRes.status, 200)
+
+    for (const fencedSid of ['ses_fenced_by_webhook', 'ses_fenced_by_bcl']) {
+      const fencedSidMint = await attemptMint({
+        userId: fenceUser.id,
+        subject: 'usr_fence_01',
+        identraSid: fencedSid,
+        securityVersion: 3,
+        initiatedAt: new Date(Date.now() + 10_000).toISOString(),
+      })
+      assert.ok(
+        fencedSidMint.caught instanceof identraUtils.IdentraRouteError,
+        `Expected ${fencedSid} to be fenced`,
+      )
+      assert.equal(fencedSidMint.caught.code, 'account_revoked')
+    }
+
+    const unfencedSidMint = await attemptMint({
+      userId: fenceUser.id,
+      subject: 'usr_fence_01',
+      identraSid: 'ses_unfenced_ok',
+      securityVersion: 3,
+      initiatedAt: new Date(Date.now() + 10_000).toISOString(),
+    })
+    assert.equal(unfencedSidMint.caught, null)
+    assert.ok(unfencedSidMint.mintedSessionId)
+
+    // Subject-only Back-Channel Logout sets subject cutoff fence while link stays active & version unchanged
+    await loginFresh(
+      'usr_fence_sub',
+      'fence-sub@example.com',
+      'ses_sub_init',
+      2,
+    )
+    const fenceSubUser = await h.db
+      .prepare(
+        "SELECT id FROM platform_users WHERE email='fence-sub@example.com'",
+      )
+      .first<{ id: number }>()
+    assert.ok(fenceSubUser)
+
+    const bclSubOnlyToken = provider.signLogoutToken({
+      sub: 'usr_fence_sub',
+      jti: `bcl_fence_sub_${randomBytes(6).toString('hex')}`,
+    })
+    const bclSubRes = await h.request('/api/auth/identra/backchannel-logout', {
+      method: 'POST',
+      includeOrigin: false,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ logout_token: bclSubOnlyToken }).toString(),
+    })
+    assert.equal(bclSubRes.status, 200)
+
+    const preBclSubMint = await attemptMint({
+      userId: fenceSubUser.id,
+      subject: 'usr_fence_sub',
+      identraSid: 'ses_sub_before_bcl',
+      securityVersion: 2,
+      initiatedAt: new Date(Date.now() - 5_000).toISOString(),
+    })
+    assert.ok(preBclSubMint.caught instanceof identraUtils.IdentraRouteError)
+    assert.equal(preBclSubMint.caught.code, 'account_revoked')
+
+    const postBclSubMint = await attemptMint({
+      userId: fenceSubUser.id,
+      subject: 'usr_fence_sub',
+      identraSid: 'ses_sub_after_bcl',
+      securityVersion: 2,
+      initiatedAt: new Date(Date.now() + 5_000).toISOString(),
+    })
+    assert.equal(postBclSubMint.caught, null)
+    assert.ok(postBclSubMint.mintedSessionId)
+
+    // 15b. user.unfrozen decides transition from stored row state inside transaction
+    await loginFresh(
+      'usr_unfreeze_tx',
+      'unfreeze-tx@example.com',
+      'ses_unfreeze_init',
+      4,
+    )
+
+    const runUnfreezeWithConcurrentDbWrite = async (
+      concurrentWrite: () => Promise<void>,
+      incomingVersion: number,
+    ) => {
+      let injected = false
+      const racedDb = new Proxy(h.db, {
+        get(target, prop, receiver) {
+          if (prop === 'batch') {
+            return async (statements: D1Statement[]) => {
+              if (!injected) {
+                injected = true
+                await concurrentWrite()
+              }
+              return target.batch(statements)
+            }
+          }
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+      const result = await identraWebhookUtils.applyIdentraWebhookResult(
+        racedDb,
+        ISSUER_URL,
+        {
+          kind: 'security_event',
+          event: {
+            iss: ISSUER_URL,
+            aud: CLIENT_ID,
+            jti: `evt_unfreeze_tx_${randomBytes(6).toString('hex')}`,
+            type: 'user.unfrozen',
+            iat: nowSec,
+            exp: nowSec + 300,
+            sub: 'usr_unfreeze_tx',
+            securityVersion: incomingVersion,
+          },
+        },
+      )
+      assert.equal(result.ok, true)
+      assert.equal(injected, true)
+    }
+
+    // Case 1: Pre-batch snapshot reads active@4, concurrent freeze writes frozen@5 before batch -> unfreeze@7 transitions to active@7
+    await runUnfreezeWithConcurrentDbWrite(async () => {
+      await h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='frozen', last_security_version=5 WHERE issuer=? AND subject='usr_unfreeze_tx'",
+        )
+        .bind(ISSUER_URL)
+        .run()
+    }, 7)
+    const afterRace1 = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_unfreeze_tx',
+    )
+    assert.equal(afterRace1?.status, 'active')
+    assert.equal(afterRace1?.lastSecurityVersion, 7)
+
+    // Case 2: Pre-batch snapshot reads frozen@7, concurrent email_changed writes frozen@8 before batch -> unfreeze@9 transitions to active@9
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='frozen', last_security_version=7 WHERE issuer=? AND subject='usr_unfreeze_tx'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+    await runUnfreezeWithConcurrentDbWrite(async () => {
+      await h.db
+        .prepare(
+          "UPDATE identra_identity_links SET last_security_version=8 WHERE issuer=? AND subject='usr_unfreeze_tx'",
+        )
+        .bind(ISSUER_URL)
+        .run()
+    }, 9)
+    const afterRace2 = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_unfreeze_tx',
+    )
+    assert.equal(afterRace2?.status, 'active')
+    assert.equal(afterRace2?.lastSecurityVersion, 9)
+
+    // Case 3: Preserves revoked status (never unrevokes)
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='revoked', last_security_version=9 WHERE issuer=? AND subject='usr_unfreeze_tx'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+    await runUnfreezeWithConcurrentDbWrite(async () => {}, 11)
+    const afterRace3 = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_unfreeze_tx',
+    )
+    assert.equal(afterRace3?.status, 'revoked')
+    assert.equal(afterRace3?.lastSecurityVersion, 11)
+
+    // Case 4: Equal-version concurrent freeze is preserved (last_security_version < incomingVersion guard)
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='active', last_security_version=11 WHERE issuer=? AND subject='usr_unfreeze_tx'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+    await runUnfreezeWithConcurrentDbWrite(async () => {
+      await h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='frozen', last_security_version=12 WHERE issuer=? AND subject='usr_unfreeze_tx'",
+        )
+        .bind(ISSUER_URL)
+        .run()
+    }, 12)
+    const afterRace4 = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_unfreeze_tx',
+    )
+    assert.equal(afterRace4?.status, 'frozen')
+    assert.equal(afterRace4?.lastSecurityVersion, 12)
+
+    // 15c. upsertIdentraIdentityLink with expectedExisting object uses conditional UPDATE and never recreates an unlinked row
+    const unlinkUser = await h.createVerifiedLocalUser({
+      email: 'unlink-cas@example.com',
+      password: 'test-example-password-1234',
+    })
+    await identraPlatform.upsertIdentraIdentityLink(h.db, {
+      issuer: ISSUER_URL,
+      subject: 'usr_unlink_cas_01',
+      userId: unlinkUser.userId,
+      status: 'revoked',
+      lastSecurityVersion: 3,
+      expectedExisting: null,
+    })
+    // Simulate concurrent unlink in another tab
+    await h.db
+      .prepare(
+        "DELETE FROM identra_identity_links WHERE issuer=? AND subject='usr_unlink_cas_01'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_unlink_cas_01',
+        userId: unlinkUser.userId,
+        status: 'active',
+        lastSecurityVersion: 4,
+        expectedExisting: { status: 'revoked', lastSecurityVersion: 3 },
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'link_state_changed',
+    )
+    assert.equal(
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_unlink_cas_01',
+      ),
+      null,
+      'Stale relink with expectedExisting object must NEVER recreate an unlinked row',
+    )
+
+    // 15d. Idempotent onboarding completion on concurrent link creation without losing recovery code
+    const idempPwd = 'test-example-password-1234'
+    const idempUser = await h.createVerifiedLocalUser({
+      email: 'idemp-claim@example.com',
+      password: idempPwd,
+      totp: true,
+    })
+    const triggerClaimToken = async (
+      email: string,
+      sub: string,
+      securityVersion: number,
+    ) => {
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(s.headers.get('location')!, {
+        sub,
+        email,
+        emailVerified: true,
+        sid: `ses_${sub}_${randomBytes(3).toString('hex')}`,
+        securityVersion,
+      })
+      const res = await h.request(cb, { jar })
+      assert.equal(res.status, 302)
+      return new URL(
+        res.headers.get('location')!,
+        PORTAL_ORIGIN,
+      ).searchParams.get('token')!
+    }
+
+    const obIdemp = await triggerClaimToken(
+      'idemp-claim@example.com',
+      'usr_idemp_claim_01',
+      2,
+    )
+    // Simulate sibling request creating the matching active@2 link right before obIdemp's INSERT
+    h.setBeforeInsertLinkOnce(async () => {
+      await identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_idemp_claim_01',
+        userId: idempUser.userId,
+        status: 'active',
+        lastSecurityVersion: 2,
+        expectedExisting: null,
+      })
+    })
+    const idempJar = new CookieJar()
+    const idempRes = await h.request('/api/auth/identra/complete-onboarding', {
+      method: 'POST',
+      body: {
+        token: obIdemp,
+        password: idempPwd,
+        secondFactorMethod: 'backup',
+        secondFactorCode: idempUser.backupCodes[0]!,
+      },
+      jar: idempJar,
+    })
+    assert.equal(idempRes.status, 200)
+    assert.equal((await idempRes.json()).ok, true)
+    const idempSession = await auth.api.getSession({
+      headers: new Headers({ cookie: idempJar.header() }),
+    })
+    assert.equal(
+      Number(idempSession?.user.id),
+      idempUser.userId,
+      'Idempotent completion on matching active link must still mint a usable session',
+    )
+
+    // Negative control: if concurrent link is frozen or superseded (> securityVersion), still reject without minting session
+    const negPwd = 'test-example-password-1234'
+    const negUser = await h.createVerifiedLocalUser({
+      email: 'idemp-neg@example.com',
+      password: negPwd,
+    })
+    const obNegFrozen = await triggerClaimToken(
+      'idemp-neg@example.com',
+      'usr_idemp_neg_frozen',
+      2,
+    )
+    h.setBeforeInsertLinkOnce(async () => {
+      await identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_idemp_neg_frozen',
+        userId: negUser.userId,
+        status: 'frozen',
+        lastSecurityVersion: 2,
+        expectedExisting: null,
+      })
+    })
+    const negFrozenJar = new CookieJar()
+    const negFrozenRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: { token: obNegFrozen, password: negPwd },
+        jar: negFrozenJar,
+      },
+    )
+    assert.equal(negFrozenRes.status, 403)
+    assert.equal((await negFrozenRes.json()).code, 'account_frozen')
+    assert.equal(negFrozenJar.get('__Host-chronoframe-auth'), undefined)
+
+    const negSupUser = await h.createVerifiedLocalUser({
+      email: 'idemp-sup@example.com',
+      password: negPwd,
+    })
+    const obNegSup = await triggerClaimToken(
+      'idemp-sup@example.com',
+      'usr_idemp_neg_sup',
+      2,
+    )
+    h.setBeforeInsertLinkOnce(async () => {
+      await identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_idemp_neg_sup',
+        userId: negSupUser.userId,
+        status: 'active',
+        lastSecurityVersion: 5,
+        expectedExisting: null,
+      })
+    })
+    const negSupJar = new CookieJar()
+    const negSupRes = await h.request('/api/auth/identra/complete-onboarding', {
+      method: 'POST',
+      body: { token: obNegSup, password: negPwd },
+      jar: negSupJar,
+    })
+    assert.equal(negSupRes.status, 410)
+    assert.equal((await negSupRes.json()).code, 'onboarding_expired')
+    assert.equal(negSupJar.get('__Host-chronoframe-auth'), undefined)
+  } finally {
+    await h.dispose()
+  }
+})
+
+/* ========================================================================== */
+/* 16. Round-3 Concurrency, Onboarding Initiation & Webhook Guard Regressions */
+/* ========================================================================== */
+
+test('16. Round-3 regressions: raced onboarding version retry, preserved initiated_at through onboarding, atomic active-link reconciliation, pre-link grant.revoked fence with re-consent, and version-guarded webhook session revocation', async () => {
+  const h = await createCloudIdentraHarness()
+  const provider = createMockIdentraProvider()
+  try {
+    setIdentraFetchForTest(provider.mockFetch)
+    await h.enableIdentraSso({ mode: 'optional' })
+    const auth = h.createAuth()
+    const nowSec = Math.floor(Date.now() / 1000)
+    const testPwd = 'test-example-password-1234'
+
+    const postWebhook = (payload: Record<string, unknown>) => {
+      const signed = provider.signWebhook(payload, WEBHOOK_SECRET_CURRENT)
+      return h.request('/api/auth/identra/webhook', {
+        method: 'POST',
+        includeOrigin: false,
+        headers: signed.headers,
+        body: signed.rawBody,
+      })
+    }
+
+    // 16a. Raced link_state_changed with lower stored securityVersion retries conditional update and persists newer version
+    const upgradeUser = await h.createVerifiedLocalUser({
+      email: 'r3-upgrade@example.com',
+      password: testPwd,
+    })
+    const upgradeJar = new CookieJar()
+    const upgradeStart = await h.request('/api/auth/identra/login', {
+      jar: upgradeJar,
+    })
+    const upgradeCb = provider.authorize(
+      upgradeStart.headers.get('location')!,
+      {
+        sub: 'usr_r3_upgrade_01',
+        email: 'r3-upgrade@example.com',
+        emailVerified: true,
+        sid: 'ses_r3_upgrade_01',
+        securityVersion: 4,
+      },
+    )
+    const upgradeCbRes = await h.request(upgradeCb, { jar: upgradeJar })
+    assert.equal(upgradeCbRes.status, 302)
+    const obUpgrade = new URL(
+      upgradeCbRes.headers.get('location')!,
+      PORTAL_ORIGIN,
+    ).searchParams.get('token')!
+
+    h.setBeforeInsertLinkOnce(async () => {
+      await identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_r3_upgrade_01',
+        userId: upgradeUser.userId,
+        status: 'active',
+        lastSecurityVersion: 2,
+        expectedExisting: null,
+      })
+    })
+    const upgradeCompleteJar = new CookieJar()
+    const upgradeCompleteRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: { token: obUpgrade, password: testPwd },
+        jar: upgradeCompleteJar,
+      },
+    )
+    assert.equal(upgradeCompleteRes.status, 200)
+    assert.equal((await upgradeCompleteRes.json()).ok, true)
+    const upgradedLink = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_r3_upgrade_01',
+    )
+    assert.equal(upgradedLink?.status, 'active')
+    assert.equal(
+      upgradedLink?.lastSecurityVersion,
+      4,
+      'Raced higher-version onboarding must persist its newer securityVersion on retry',
+    )
+    assert.equal(
+      Number(
+        (
+          await auth.api.getSession({
+            headers: new Headers({ cookie: upgradeCompleteJar.header() }),
+          })
+        )?.user.id,
+      ),
+      upgradeUser.userId,
+    )
+
+    // 16b. Original tx.createdAt persisted as initiated_at on identra_pending_onboarding and enforced for versionless (0) claims
+    await h.createVerifiedLocalUser({
+      email: 'r3-init@example.com',
+      password: testPwd,
+    })
+    const initJar = new CookieJar()
+    const initStart = await h.request('/api/auth/identra/login', {
+      jar: initJar,
+    })
+    const initAuthUrl = initStart.headers.get('location')!
+    const initState = new URL(initAuthUrl).searchParams.get('state')!
+    const olderInitiatedAtIso = new Date(Date.now() - 60_000).toISOString()
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(olderInitiatedAtIso, initState)
+      .run()
+
+    // Revoke before onboarding row is created
+    const preOnboardingRevoke = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_r3_init_${randomBytes(6).toString('hex')}`,
+      type: 'user.sessions_revoked',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_r3_init_01',
+      securityVersion: 3,
+    })
+    assert.equal(preOnboardingRevoke.status, 200)
+
+    const initCb = provider.authorize(initAuthUrl, {
+      sub: 'usr_r3_init_01',
+      email: 'r3-init@example.com',
+      emailVerified: true,
+      sid: 'ses_r3_init_01',
+      securityVersion: 0,
+    })
+    const initCbRes = await h.request(initCb, { jar: initJar })
+    assert.equal(initCbRes.status, 302)
+    const obInit = new URL(
+      initCbRes.headers.get('location')!,
+      PORTAL_ORIGIN,
+    ).searchParams.get('token')!
+    const obInitRow = await h.db
+      .prepare(
+        'SELECT initiated_at, created_at FROM identra_pending_onboarding WHERE token=?',
+      )
+      .bind(obInit)
+      .first<{ initiated_at: string | null; created_at: string }>()
+    assert.equal(obInitRow?.initiated_at, olderInitiatedAtIso)
+    assert.ok(
+      Date.parse(obInitRow!.created_at) > Date.parse(olderInitiatedAtIso),
+    )
+
+    const initCompleteJar = new CookieJar()
+    const initCompleteRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: { token: obInit, password: testPwd },
+        jar: initCompleteJar,
+      },
+    )
+    assert.equal(initCompleteRes.status, 403)
+    assert.equal((await initCompleteRes.json()).code, 'account_revoked')
+    assert.equal(initCompleteJar.get('__Host-chronoframe-auth'), undefined)
+
+    // 16c. Active-link reconciliation decides transition from stored status & version (recovers concurrent freeze, preserves revoked & equal/newer freeze)
+    const recJar = new CookieJar()
+    const recStart = await h.request('/api/auth/identra/login', { jar: recJar })
+    const recCb = provider.authorize(recStart.headers.get('location')!, {
+      sub: 'usr_r3_rec_01',
+      email: 'r3-rec@example.com',
+      emailVerified: true,
+      sid: 'ses_r3_rec_01',
+      securityVersion: 1,
+    })
+    assert.equal(
+      (await h.request(recCb, { jar: recJar })).headers.get('location'),
+      '/workspace',
+    )
+
+    provider.setRevocationHandler(async () => {
+      // Simulate concurrent freeze@2 landing after reconcile snapshotted active@1
+      await h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='frozen', last_security_version=2 WHERE issuer=? AND subject='usr_r3_rec_01'",
+        )
+        .bind(ISSUER_URL)
+        .run()
+      return Response.json({
+        checkedAt: new Date().toISOString(),
+        subjects: [
+          {
+            sub: 'usr_r3_rec_01',
+            frozen: false,
+            deletionRequested: false,
+            securityVersion: 3,
+            revokedBefore: null,
+          },
+        ],
+        sessions: [],
+      })
+    })
+    const recReport = await reconcileIdentraRevocations(h.db, {
+      encryptionSecret: h.storageSecret,
+      portalOrigin: PORTAL_ORIGIN,
+      fetch: provider.mockFetch,
+    })
+    assert.equal(recReport.unfrozenCount, 1)
+    const recLinkAfter = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_r3_rec_01',
+    )
+    assert.equal(recLinkAfter?.status, 'active')
+    assert.equal(recLinkAfter?.lastSecurityVersion, 3)
+
+    // Revoked link must stay revoked; equal-version freeze must stay frozen
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='revoked', last_security_version=3 WHERE issuer=? AND subject='usr_r3_rec_01'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+    const revokedReconcile =
+      await identraPlatform.reconcileActiveIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_r3_rec_01',
+        securityVersion: 5,
+      })
+    assert.equal(revokedReconcile.unfrozen, false)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_r3_rec_01',
+        )
+      )?.status,
+      'revoked',
+    )
+
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='frozen', last_security_version=5 WHERE issuer=? AND subject='usr_r3_rec_01'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+    const equalFreezeReconcile =
+      await identraPlatform.reconcileActiveIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_r3_rec_01',
+        securityVersion: 5,
+      })
+    assert.equal(equalFreezeReconcile.updated, false)
+    assert.equal(equalFreezeReconcile.unfrozen, false)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_r3_rec_01',
+        )
+      )?.status,
+      'frozen',
+    )
+
+    // 16d. Pre-link grant.revoked fence blocks pre-revocation callback, while allowing post-revocation re-consent even with older authTime
+    const preGrantJar = new CookieJar()
+    const preGrantStart = await h.request('/api/auth/identra/login', {
+      jar: preGrantJar,
+    })
+    const preGrantAuthUrl = preGrantStart.headers.get('location')!
+    const preGrantState = new URL(preGrantAuthUrl).searchParams.get('state')!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(new Date(Date.now() - 10_000).toISOString(), preGrantState)
+      .run()
+
+    // grant.revoked arrives BEFORE any identra_identity_links row exists for usr_r3_grant_01
+    const preLinkGrantRes = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_r3_grant_${randomBytes(6).toString('hex')}`,
+      type: 'grant.revoked',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_r3_grant_01',
+      securityVersion: 2,
+    })
+    assert.equal(preLinkGrantRes.status, 200)
+
+    const preGrantCb = provider.authorize(preGrantAuthUrl, {
+      sub: 'usr_r3_grant_01',
+      email: 'r3-grant@example.com',
+      emailVerified: true,
+      sid: 'ses_r3_grant_old',
+      securityVersion: 2,
+    })
+    const preGrantCbRes = await h.request(preGrantCb, { jar: preGrantJar })
+    assert.equal(preGrantCbRes.status, 302)
+    assert.equal(
+      preGrantCbRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(preGrantJar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_r3_grant_01',
+      ),
+      null,
+      'Pre-revocation callback must not leave an active link behind',
+    )
+
+    // Legitimate re-consent initiated AFTER grant.revoked succeeds even when IdP reuses an older authTime
+    const reconsentJar = new CookieJar()
+    const reconsentStart = await h.request('/api/auth/identra/login', {
+      jar: reconsentJar,
+    })
+    const reconsentAuthUrl = reconsentStart.headers.get('location')!
+    const reconsentState = new URL(reconsentAuthUrl).searchParams.get('state')!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(new Date(Date.now() + 5_000).toISOString(), reconsentState)
+      .run()
+    const reconsentCb = provider.authorize(reconsentAuthUrl, {
+      sub: 'usr_r3_grant_01',
+      email: 'r3-grant@example.com',
+      emailVerified: true,
+      sid: 'ses_r3_grant_reconsent',
+      authTime: nowSec - 3600,
+      securityVersion: 2,
+    })
+    const reconsentCbRes = await h.request(reconsentCb, { jar: reconsentJar })
+    assert.equal(reconsentCbRes.status, 302)
+    assert.equal(reconsentCbRes.headers.get('location'), '/workspace')
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: reconsentJar.header() }),
+      }),
+      'Post-revocation re-consent with reused older authTime must succeed',
+    )
+
+    // 16e. Version-guarded webhook session revocation: stale event preserves newer sessions, revokes older & unversioned
+    const loginVersioned = async (sid: string, securityVersion: number) => {
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(s.headers.get('location')!, {
+        sub: 'usr_r3_stale_sess',
+        email: 'r3-stale-sess@example.com',
+        emailVerified: true,
+        sid,
+        securityVersion,
+      })
+      const r = await h.request(cb, { jar })
+      assert.equal(r.status, 302)
+      assert.equal(r.headers.get('location'), '/workspace')
+      return jar
+    }
+
+    const jarV4 = await loginVersioned('ses_r3_v4', 4)
+    const jarV0 = await loginVersioned('ses_r3_v0', 0)
+    const jarV6 = await loginVersioned('ses_r3_v6', 6)
+    await h.db
+      .prepare(
+        "UPDATE identra_session_meta SET security_version=0 WHERE identra_sid='ses_r3_v0'",
+      )
+      .run()
+    // Reset link version to 4 so pre-batch ordering accepts v5, then simulate concurrent v6 before batch commits
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET last_security_version=4 WHERE issuer=? AND subject='usr_r3_stale_sess'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+
+    let racedToV6 = false
+    const staleSessDb = new Proxy(h.db, {
+      get(target, prop, receiver) {
+        if (prop === 'batch') {
+          return async (statements: D1Statement[]) => {
+            if (!racedToV6) {
+              racedToV6 = true
+              await target
+                .prepare(
+                  "UPDATE identra_identity_links SET last_security_version=6 WHERE issuer=? AND subject='usr_r3_stale_sess'",
+                )
+                .bind(ISSUER_URL)
+                .run()
+            }
+            return target.batch(statements)
+          }
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+
+    const staleSrRes = await identraWebhookUtils.applyIdentraWebhookResult(
+      staleSessDb,
+      ISSUER_URL,
+      {
+        kind: 'security_event',
+        event: {
+          iss: ISSUER_URL,
+          aud: CLIENT_ID,
+          jti: `evt_r3_stale_v5_${randomBytes(6).toString('hex')}`,
+          type: 'user.sessions_revoked',
+          iat: nowSec,
+          exp: nowSec + 300,
+          sub: 'usr_r3_stale_sess',
+          securityVersion: 5,
+        },
+      },
+    )
+    assert.equal(staleSrRes.ok, true)
+    assert.equal(racedToV6, true)
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: jarV6.header() }),
+      }),
+      'Stale v5 sessions_revoked must NOT delete newer v6 session',
+    )
+
+    // Non-stale v5 event (when stored link is v4) revokes v4 & unversioned v0 while preserving v6
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET last_security_version=4 WHERE issuer=? AND subject='usr_r3_stale_sess'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+    const freshSrRes = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_r3_fresh_v5_${randomBytes(6).toString('hex')}`,
+      type: 'user.sessions_revoked',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_r3_stale_sess',
+      securityVersion: 5,
+    })
+    assert.equal(freshSrRes.status, 200)
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: jarV4.header() }),
+      }),
+      null,
+      'Older v4 session must be revoked by v5 event',
+    )
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: jarV0.header() }),
+      }),
+      null,
+      'Unversioned v0 session must be revoked by v5 event',
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: jarV6.header() }),
+      }),
+      'Newer v6 session must survive v5 revocation',
+    )
+  } finally {
+    await h.dispose()
+  }
 })
