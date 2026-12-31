@@ -31,7 +31,7 @@
     "@unhead/vue": "3.4.3",
     "@uniiem/identra": "^0.1.0",
     "@vueuse/nuxt": "14.4.0",
-    "better-auth": "1.7.12",
+    "better-auth": "1.7.16",
     "dayjs-nuxt": "2.1.11",
     "h3": "1.15.11",
     "lucide-vue-next": "^1.0.0",
