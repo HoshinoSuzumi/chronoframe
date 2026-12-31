@@ -283,10 +283,12 @@ function generateOnboardingToken(): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]!)
   }
-  const encoded = btoa(binary)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '')
+  const raw = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_')
+  let end = raw.length
+  while (end > 0 && raw.charCodeAt(end - 1) === 61) {
+    end -= 1
+  }
+  const encoded = end === raw.length ? raw : raw.slice(0, end)
   return `ob_${encoded}`
 }
 

@@ -275,6 +275,14 @@ export function normalizeIdentraButtonLabel(value: unknown): string {
   return trimmed || IDENTRA_DEFAULT_BUTTON_LABEL
 }
 
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1
+  }
+  return end === value.length ? value : value.slice(0, end)
+}
+
 export function normalizeIdentraIssuerUrl(url: string): string {
   const trimmed = url.trim()
   if (!trimmed) return ''
@@ -288,7 +296,7 @@ export function normalizeIdentraIssuerUrl(url: string): string {
   if (parsed.search || parsed.hash) {
     throw new Error('Issuer URL must not contain query parameters or fragments')
   }
-  const pathname = parsed.pathname.replace(/\/+$/g, '')
+  const pathname = trimTrailingSlashes(parsed.pathname)
   return `${parsed.origin}${pathname}`
 }
 
@@ -359,7 +367,7 @@ export function shouldAllowInsecureIdentraRequests(
 }
 
 export function identraSsoEndpoints(portalOrigin: string): IdentraSsoEndpoints {
-  let origin = portalOrigin.trim().replace(/\/+$/g, '')
+  let origin = trimTrailingSlashes(portalOrigin.trim())
   try {
     origin = new URL(origin).origin
   } catch {
@@ -380,7 +388,7 @@ export function resolveIdentraExternalAvatarUrl(
 ): string | null {
   const explicit = explicitAvatarUrl?.trim()
   if (explicit) return explicit
-  const base = issuer.trim().replace(/\/+$/g, '')
+  const base = trimTrailingSlashes(issuer.trim())
   if (base && subject.startsWith('usr_')) {
     return `${base}/api/v1/avatars/${encodeURIComponent(subject)}`
   }

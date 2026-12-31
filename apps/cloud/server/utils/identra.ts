@@ -8,6 +8,7 @@ import {
   identraSsoEndpoints,
   isIdentraErrorCode,
   shouldAllowInsecureIdentraRequests,
+  trimTrailingSlashes,
   type IdentraErrorCode,
 } from '@chronoframe/contracts/identra-sso'
 import type { PlatformD1 } from '@chronoframe/platform'
@@ -342,7 +343,7 @@ export function sanitizeIdentraReturnTo(
     try {
       return new URL(portalOrigin).origin
     } catch {
-      return portalOrigin.trim().replace(/\/+$/g, '')
+      return trimTrailingSlashes(portalOrigin.trim())
     }
   })()
   const sanitized = sanitizeReturnTo(candidate, {

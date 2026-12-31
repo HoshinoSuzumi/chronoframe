@@ -33,7 +33,7 @@ export function constantTimeEqualStrings(
 }
 
 function decodeBase32(encoded: string): Uint8Array<ArrayBuffer> {
-  const cleaned = encoded.toUpperCase().replace(/[\s=-]+/g, '')
+  const cleaned = encoded.toUpperCase().replace(/[\s=-]/g, '')
   let bits = 0
   let value = 0
   const out: number[] = []
@@ -95,9 +95,16 @@ export async function verifyRfc6238Totp(
     window?: number
   },
 ): Promise<boolean> {
-  const normalized = code.replace(/\s+/g, '')
+  const normalized = code.replace(/\s/g, '')
   const digits = options?.digits ?? TOTP_DIGITS
-  if (!new RegExp(`^[0-9]{${digits}}$`).test(normalized)) return false
+  if (
+    !Number.isInteger(digits) ||
+    digits <= 0 ||
+    normalized.length !== digits ||
+    !/^[0-9]+$/.test(normalized)
+  ) {
+    return false
+  }
   const secretBytes = resolveTotpSecretBytes(secret)
   if (secretBytes.length === 0) return false
   const key = await crypto.subtle.importKey(

@@ -24,8 +24,11 @@ import {
   identraSecretCipher,
   identraSsoEndpoints,
   maskIdentraSecret,
+  normalizeIdentraIssuerUrl,
   parseIdentraWebhookSecrets,
+  resolveIdentraExternalAvatarUrl,
   shouldAllowInsecureIdentraRequests,
+  trimTrailingSlashes,
 } from '../packages/contracts/src/identra-sso.ts'
 import * as processorContracts from '../packages/contracts/src/processor.ts'
 import * as accountActivityPlatform from '../packages/platform/src/account-activity.ts'
@@ -156,8 +159,12 @@ async function loadSdkModules() {
 
 function generateTotpFromUri(uri: string, nowMs = Date.now()): string {
   const secret = new URL(uri).searchParams.get('secret')!
+  let end = secret.length
+  while (end > 0 && secret.charCodeAt(end - 1) === 61) {
+    end -= 1
+  }
   let bits = ''
-  for (const c of secret.replace(/=+$/, '')) {
+  for (const c of secret.slice(0, end)) {
     bits += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
       .indexOf(c.toUpperCase())
       .toString(2)
@@ -1326,6 +1333,26 @@ test('1. Contracts & crypto: AES-256-GCM envelope parity, helpers, and loopback 
     ['whk_one', 'whk_two', 'whk_three'],
   )
 
+  // trimTrailingSlashes & URL helpers
+  assert.equal(trimTrailingSlashes(''), '')
+  assert.equal(trimTrailingSlashes('///'), '')
+  assert.equal(
+    trimTrailingSlashes('https://id.uniiem.com///'),
+    'https://id.uniiem.com',
+  )
+  assert.equal(
+    trimTrailingSlashes('https://id.uniiem.com/tenant'),
+    'https://id.uniiem.com/tenant',
+  )
+  assert.equal(
+    normalizeIdentraIssuerUrl('  https://id.uniiem.com/tenant///  '),
+    'https://id.uniiem.com/tenant',
+  )
+  assert.equal(
+    resolveIdentraExternalAvatarUrl('  https://id.uniiem.com///  ', 'usr_123'),
+    'https://id.uniiem.com/api/v1/avatars/usr_123',
+  )
+
   // identraSsoEndpoints
   assert.deepEqual(identraSsoEndpoints('https://app.chronoframe.art///'), {
     redirectUri: 'https://app.chronoframe.art/api/auth/identra/callback',
@@ -1333,6 +1360,13 @@ test('1. Contracts & crypto: AES-256-GCM envelope parity, helpers, and loopback 
     backchannelLogoutUri:
       'https://app.chronoframe.art/api/auth/identra/backchannel-logout',
     webhookUrl: 'https://app.chronoframe.art/api/auth/identra/webhook',
+  })
+  assert.deepEqual(identraSsoEndpoints('  app.chronoframe.art///  '), {
+    redirectUri: 'app.chronoframe.art/api/auth/identra/callback',
+    postLogoutRedirectUri: 'app.chronoframe.art/',
+    backchannelLogoutUri:
+      'app.chronoframe.art/api/auth/identra/backchannel-logout',
+    webhookUrl: 'app.chronoframe.art/api/auth/identra/webhook',
   })
 
   // shouldAllowInsecureIdentraRequests + IdentraConfigError('INSECURE_URL')

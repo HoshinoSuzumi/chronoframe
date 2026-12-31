@@ -8,6 +8,7 @@ import {
 } from 'lucide-vue-next'
 import {
   normalizeIdentraButtonLabel,
+  trimTrailingSlashes,
   type IdentraErrorCode,
   type IdentraLinkStatus,
   type IdentraSsoMode,
@@ -89,7 +90,7 @@ const visible = computed(() =>
 const portalBase = computed(() => {
   const url = linkStatus.value?.accountPortalUrl?.trim()
   if (!url || !/^https?:\/\//i.test(url)) return null
-  return url.replace(/\/+$/, '')
+  return trimTrailingSlashes(url)
 })
 
 const formattedLinkedDate = computed(() => {
