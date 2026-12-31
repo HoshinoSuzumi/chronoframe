@@ -1160,6 +1160,12 @@ export async function upsertIdentraIdentityLink(
       status: IdentraLinkStatus
       lastSecurityVersion: number
     }
+    /**
+     * When provided, guards the SQL write itself against any persisted
+     * `grant.revoked` fence with `processed_at >= grantFenceInitiatedAt`
+     * so a pre-revocation authorization cannot create or reactivate a link.
+     */
+    grantFenceInitiatedAt?: string | number | Date | null
     nowIso?: string | number | Date
   },
 ): Promise<IdentraIdentityLinkRecord> {
@@ -1170,6 +1176,14 @@ export async function upsertIdentraIdentityLink(
     0,
     Math.trunc(input.lastSecurityVersion ?? 0),
   )
+  const grantFenceId =
+    input.grantFenceInitiatedAt !== undefined &&
+    input.grantFenceInitiatedAt !== null
+      ? identraGrantRevocationFenceId(input.issuer, input.subject)
+      : null
+  const grantFenceInitiatedAtIso = grantFenceId
+    ? toIsoString(input.grantFenceInitiatedAt!)
+    : null
   let row: IdentityLinkRow | null
   try {
     if (input.expectedExisting === null) {
@@ -1179,7 +1193,14 @@ export async function upsertIdentraIdentityLink(
             id,issuer,subject,user_id,external_email,external_email_verified,
             external_name,external_avatar_url,status,last_security_version,
             linked_at,updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+          )
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+          WHERE (
+            ? IS NULL OR NOT EXISTS (
+              SELECT 1 FROM identra_processed_events
+              WHERE event_id=? AND processed_at>=?
+            )
+          )
           ON CONFLICT(issuer,subject) DO NOTHING
           RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
         )
@@ -1196,6 +1217,9 @@ export async function upsertIdentraIdentityLink(
           securityVersion,
           now,
           now,
+          grantFenceId,
+          grantFenceId,
+          grantFenceInitiatedAtIso,
         )
         .first<IdentityLinkRow>()
     } else if (input.expectedExisting !== undefined) {
@@ -1217,6 +1241,12 @@ export async function upsertIdentraIdentityLink(
              AND user_id=?
              AND status=?
              AND last_security_version=?
+             AND (
+               ? IS NULL OR NOT EXISTS (
+                 SELECT 1 FROM identra_processed_events
+                 WHERE event_id=? AND processed_at>=?
+               )
+             )
            RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
         )
         .bind(
@@ -1232,6 +1262,9 @@ export async function upsertIdentraIdentityLink(
           input.userId,
           input.expectedExisting.status,
           expectedVersion,
+          grantFenceId,
+          grantFenceId,
+          grantFenceInitiatedAtIso,
         )
         .first<IdentityLinkRow>()
     } else {
@@ -1241,7 +1274,14 @@ export async function upsertIdentraIdentityLink(
             id,issuer,subject,user_id,external_email,external_email_verified,
             external_name,external_avatar_url,status,last_security_version,
             linked_at,updated_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+          )
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+          WHERE (
+            ? IS NULL OR NOT EXISTS (
+              SELECT 1 FROM identra_processed_events
+              WHERE event_id=? AND processed_at>=?
+            )
+          )
           ON CONFLICT(issuer,subject) DO UPDATE SET
             external_email=excluded.external_email,
             external_email_verified=excluded.external_email_verified,
@@ -1268,6 +1308,9 @@ export async function upsertIdentraIdentityLink(
           securityVersion,
           now,
           now,
+          grantFenceId,
+          grantFenceId,
+          grantFenceInitiatedAtIso,
         )
         .first<IdentityLinkRow>()
     }
@@ -1287,6 +1330,21 @@ export async function upsertIdentraIdentityLink(
     throw error
   }
   if (!row) {
+    if (grantFenceId && grantFenceInitiatedAtIso) {
+      const fenced = await db
+        .prepare(
+          'SELECT 1 AS ok FROM identra_processed_events WHERE event_id=? AND processed_at>=?',
+        )
+        .bind(grantFenceId, grantFenceInitiatedAtIso)
+        .first<{ ok: number }>()
+      if (fenced) {
+        throw new IdentraSsoConfigError(
+          403,
+          'Uniiem ID grant has been revoked',
+          'account_revoked',
+        )
+      }
+    }
     const current = await getIdentraIdentityLinkBySubject(
       db,
       input.issuer,
@@ -1942,8 +2000,8 @@ export function prepareIdentraSidRevocationFence(
 
 /**
  * Prepares a monotonic subject security-version revocation fence statement for
- * atomic D1 batching. Skips writing if the stored link already advanced past
- * `securityVersion`, preventing stale out-of-order batches from moving the fence.
+ * atomic D1 batching. Always persists via monotonic MAX even if the identity link
+ * has already advanced (e.g. from `user.email_changed`), so older identities remain fenced.
  */
 export function prepareIdentraSubjectVersionFence(
   db: PlatformD1,
@@ -1957,11 +2015,7 @@ export function prepareIdentraSubjectVersionFence(
   return db
     .prepare(
       `INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at)
-       SELECT ?,?,?,?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM identra_identity_links
-         WHERE issuer=? AND subject=? AND last_security_version>?
-       )
+       VALUES(?,?,?,?)
        ON CONFLICT(event_id) DO UPDATE SET
          event_type=CAST(MAX(CAST(identra_processed_events.event_type AS INTEGER),CAST(excluded.event_type AS INTEGER)) AS TEXT),
          processed_at=MAX(identra_processed_events.processed_at,excluded.processed_at)`,
@@ -1971,9 +2025,6 @@ export function prepareIdentraSubjectVersionFence(
       String(version),
       issuer,
       now,
-      issuer,
-      subject,
-      version,
     )
 }
 

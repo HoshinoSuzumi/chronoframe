@@ -15,7 +15,6 @@ import {
   getIdentraRevocationFence,
   identraSsoRuntimeConfig,
   updateIdentraIdentityLinkProfile,
-  updateIdentraIdentityLinkStatus,
   upsertIdentraIdentityLink,
 } from '@chronoframe/platform/identra-sso'
 import {
@@ -267,6 +266,7 @@ export default defineEventHandler(async (event) => {
               lastSecurityVersion: existingBySub.lastSecurityVersion,
             }
           : null,
+        grantFenceInitiatedAt: tx.createdAt,
       })
     } catch (error) {
       if (error instanceof IdentraSsoConfigError) {
@@ -284,22 +284,6 @@ export default defineEventHandler(async (event) => {
         }
       }
       return redirectError('callback_failed')
-    }
-
-    const postLinkFence = await getIdentraRevocationFence(db, issuer, subject)
-    if (
-      isIdentraGrantRevokedForInitiation(
-        postLinkFence.grantRevokedAtMs,
-        tx.createdAt,
-      )
-    ) {
-      await updateIdentraIdentityLinkStatus(db, {
-        issuer,
-        subject,
-        status: 'revoked',
-        expectedStatus: 'active',
-      }).catch(() => undefined)
-      return redirectError('account_revoked')
     }
 
     return sendRedirect(
@@ -481,26 +465,8 @@ export default defineEventHandler(async (event) => {
       status: 'active',
       lastSecurityVersion: securityVersion,
       expectedExisting: null,
+      grantFenceInitiatedAt: tx.createdAt,
     })
-    const postProvisionFence = await getIdentraRevocationFence(
-      db,
-      issuer,
-      subject,
-    )
-    if (
-      isIdentraGrantRevokedForInitiation(
-        postProvisionFence.grantRevokedAtMs,
-        tx.createdAt,
-      )
-    ) {
-      await updateIdentraIdentityLinkStatus(db, {
-        issuer,
-        subject,
-        status: 'revoked',
-        expectedStatus: 'active',
-      }).catch(() => undefined)
-      return redirectError('account_revoked')
-    }
     await mintIdentraPlatformSession(event, await cloudAccount(event), db, {
       userId: createdUser.id,
       issuer,

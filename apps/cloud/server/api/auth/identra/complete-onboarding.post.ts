@@ -7,7 +7,6 @@ import {
   getValidIdentraPendingOnboarding,
   identraSsoRuntimeConfig,
   invalidateIdentraPendingOnboardingBySubject,
-  updateIdentraIdentityLinkStatus,
   upsertIdentraIdentityLink,
   type IdentraIdentityLinkRecord,
 } from '@chronoframe/platform/identra-sso'
@@ -498,6 +497,7 @@ export default defineIdentraHandler(async (event) => {
       status: 'active',
       lastSecurityVersion: consumed.securityVersion,
       expectedExisting,
+      grantFenceInitiatedAt: consumedInitiatedAt,
     })
   } catch (error) {
     if (error instanceof IdentraSsoConfigError) {
@@ -550,6 +550,7 @@ export default defineIdentraHandler(async (event) => {
                 status: latestForSubject.status,
                 lastSecurityVersion: latestForSubject.lastSecurityVersion,
               },
+              grantFenceInitiatedAt: consumedInitiatedAt,
             })
           } catch (retryError) {
             if (retryError instanceof IdentraSsoConfigError) {
@@ -567,30 +568,6 @@ export default defineIdentraHandler(async (event) => {
     } else {
       throw error
     }
-  }
-
-  const postCommitFence = await getIdentraRevocationFence(
-    db,
-    consumed.issuer,
-    consumed.subject,
-  )
-  if (
-    isIdentraGrantRevokedForInitiation(
-      postCommitFence.grantRevokedAtMs,
-      consumedInitiatedAt,
-    )
-  ) {
-    await updateIdentraIdentityLinkStatus(db, {
-      issuer: consumed.issuer,
-      subject: consumed.subject,
-      status: 'revoked',
-      expectedStatus: 'active',
-    }).catch(() => undefined)
-    throw new IdentraRouteError(
-      403,
-      'account_revoked',
-      'Identity link has been revoked',
-    )
   }
 
   await mintIdentraPlatformSession(event, auth, db, {

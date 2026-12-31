@@ -446,20 +446,9 @@ function appendVersionedRevokeBySubjectStatements(
            SELECT session_id FROM identra_session_meta
            WHERE issuer=? AND subject=?
              AND (security_version=0 OR security_version<?)
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM identra_identity_links
-           WHERE issuer=? AND subject=? AND last_security_version>?
          )`,
       )
-      .bind(
-        issuer,
-        subject,
-        eventSecurityVersion,
-        issuer,
-        subject,
-        eventSecurityVersion,
-      ),
+      .bind(issuer, subject, eventSecurityVersion),
     db
       .prepare(
         'DELETE FROM identra_session_meta WHERE issuer=? AND subject=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
@@ -498,9 +487,10 @@ function appendVersionedRevokeByLinkUserStatements(
     )
     return
   }
-  // Transaction-consistent versioned deletion: if stored link already advanced past
-  // `eventSecurityVersion`, delete 0 rows; otherwise delete local, older, and unversioned
-  // sessions while preserving any Identra sessions at or above `eventSecurityVersion`.
+  // Per-session versioned deletion: revokes local, older (< eventSecurityVersion),
+  // and unversioned (0) sessions even if the link already advanced (e.g. via
+  // `user.email_changed`), while preserving Identra sessions at or above
+  // `eventSecurityVersion`.
   statements.push(
     db
       .prepare(
@@ -508,15 +498,9 @@ function appendVersionedRevokeByLinkUserStatements(
          WHERE (
            user_id IN (
              SELECT user_id FROM identra_identity_links
-             WHERE issuer=? AND subject=? AND last_security_version<=?
+             WHERE issuer=? AND subject=?
            )
-           OR (
-             ? IS NOT NULL AND user_id=?
-             AND NOT EXISTS (
-               SELECT 1 FROM identra_identity_links
-               WHERE issuer=? AND subject=? AND last_security_version>?
-             )
-           )
+           OR (? IS NOT NULL AND user_id=?)
          )
          AND NOT EXISTS (
            SELECT 1 FROM identra_session_meta m
@@ -528,12 +512,8 @@ function appendVersionedRevokeByLinkUserStatements(
       .bind(
         issuer,
         subject,
-        eventSecurityVersion,
         userId ?? null,
         userId ?? null,
-        issuer,
-        subject,
-        eventSecurityVersion,
         issuer,
         subject,
         eventSecurityVersion,
@@ -569,21 +549,9 @@ function appendVersionedInvalidatePendingOnboardingStatements(
         `UPDATE identra_pending_onboarding
          SET consumed_at=?
          WHERE issuer=? AND subject=? AND consumed_at IS NULL
-           AND (security_version=0 OR security_version<?)
-           AND NOT EXISTS (
-             SELECT 1 FROM identra_identity_links
-             WHERE issuer=? AND subject=? AND last_security_version>?
-           )`,
+           AND (security_version=0 OR security_version<?)`,
       )
-      .bind(
-        nowIso,
-        issuer,
-        subject,
-        eventSecurityVersion,
-        issuer,
-        subject,
-        eventSecurityVersion,
-      ),
+      .bind(nowIso, issuer, subject, eventSecurityVersion),
   )
 }
 
@@ -657,6 +625,94 @@ export async function applyIdentraWebhookResult(
     link?.lastSecurityVersion ?? null,
   )
   if (decision.action === 'ignore_stale') {
+    // Stale revocation events (`user.sessions_revoked`, `user.frozen`,
+    // `user.deletion_requested`, `user.deleted`) must NOT revert link status or
+    // `last_security_version`, but still atomically persist the monotonic subject
+    // fence and revoke sessions/claims below `event.securityVersion` (preserving
+    // newer sessions >= `event.securityVersion`).
+    if (
+      event.type === 'user.sessions_revoked' ||
+      event.type === 'user.frozen' ||
+      event.type === 'user.deletion_requested' ||
+      event.type === 'user.deleted'
+    ) {
+      const staleEventVersion = Math.max(0, Math.trunc(event.securityVersion))
+      const staleEventIatMs = Math.max(0, Math.trunc(event.iat * 1000))
+      const staleStatements: D1Statement[] = []
+      if (staleEventVersion > 0) {
+        staleStatements.push(
+          prepareIdentraSubjectVersionFence(
+            db,
+            issuer,
+            event.sub,
+            staleEventVersion,
+            now,
+          ),
+        )
+      } else {
+        staleStatements.push(
+          prepareIdentraSubjectCutoffFence(
+            db,
+            issuer,
+            event.sub,
+            staleEventIatMs,
+            now,
+          ),
+        )
+      }
+      appendVersionedInvalidatePendingOnboardingStatements(
+        db,
+        staleStatements,
+        issuer,
+        event.sub,
+        now,
+        staleEventVersion,
+      )
+      appendVersionedRevokeBySubjectStatements(
+        db,
+        staleStatements,
+        issuer,
+        event.sub,
+        staleEventVersion,
+      )
+      appendVersionedRevokeByLinkUserStatements(
+        db,
+        staleStatements,
+        issuer,
+        event.sub,
+        staleEventVersion,
+        link?.userId,
+      )
+      staleStatements.push(
+        db
+          .prepare(
+            'INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at) VALUES(?,?,?,?)',
+          )
+          .bind(eventId, event.type, issuer, now),
+      )
+      try {
+        await db.batch(staleStatements)
+      } catch (error) {
+        try {
+          if (await hasIdentraProcessedEvent(db, eventId)) {
+            return {
+              ok: true,
+              deduplicated: true,
+              eventType: event.type,
+            }
+          }
+        } catch {
+          // Fall through to rethrow the original batch failure for 503 retry.
+        }
+        throw error
+      }
+      return {
+        ok: true,
+        ignoredStale: true,
+        eventType: event.type,
+      }
+    }
+
     const { inserted } = await recordIdentraProcessedEvent(db, {
       eventId,
       eventType: event.type,

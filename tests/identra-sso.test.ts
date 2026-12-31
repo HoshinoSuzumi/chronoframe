@@ -7051,44 +7051,229 @@ test('16. Round-3 regressions: raced onboarding version retry, preserved initiat
       }),
       'Stale v5 sessions_revoked must NOT delete newer v6 session',
     )
-
-    // Non-stale v5 event (when stored link is v4) revokes v4 & unversioned v0 while preserving v6
-    await h.db
-      .prepare(
-        "UPDATE identra_identity_links SET last_security_version=4 WHERE issuer=? AND subject='usr_r3_stale_sess'",
-      )
-      .bind(ISSUER_URL)
-      .run()
-    const freshSrRes = await postWebhook({
-      iss: ISSUER_URL,
-      aud: CLIENT_ID,
-      jti: `evt_r3_fresh_v5_${randomBytes(6).toString('hex')}`,
-      type: 'user.sessions_revoked',
-      iat: nowSec,
-      exp: nowSec + 300,
-      sub: 'usr_r3_stale_sess',
-      securityVersion: 5,
-    })
-    assert.equal(freshSrRes.status, 200)
     assert.equal(
       await auth.api.getSession({
         headers: new Headers({ cookie: jarV4.header() }),
       }),
       null,
-      'Older v4 session must be revoked by v5 event',
+      'Older v4 session must be revoked by raced stale v5 event',
     )
     assert.equal(
       await auth.api.getSession({
         headers: new Headers({ cookie: jarV0.header() }),
       }),
       null,
-      'Unversioned v0 session must be revoked by v5 event',
+      'Unversioned v0 session must be revoked by raced stale v5 event',
+    )
+    const racedFence = await identraPlatform.getIdentraRevocationFence(
+      h.db,
+      ISSUER_URL,
+      'usr_r3_stale_sess',
+    )
+    assert.equal(
+      racedFence.minSecurityVersion,
+      5,
+      'Raced stale v5 event must still persist monotonic subject version fence at 5',
+    )
+
+    // 16f. Direct ignore_stale branch (stored link already active@6 via email_changed) revokes v4/v0 & writes fence@5 without re-freezing
+    const loginIgnoreStale = async (sid: string, securityVersion: number) => {
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(s.headers.get('location')!, {
+        sub: 'usr_r4_ignore_stale',
+        email: 'r4-ignore-stale@example.com',
+        emailVerified: true,
+        sid,
+        securityVersion,
+      })
+      const r = await h.request(cb, { jar })
+      assert.equal(r.status, 302)
+      assert.equal(r.headers.get('location'), '/workspace')
+      return jar
+    }
+    const jarIgnV4 = await loginIgnoreStale('ses_r4_ign_v4', 4)
+    const jarIgnV0 = await loginIgnoreStale('ses_r4_ign_v0', 0)
+    const jarIgnV6 = await loginIgnoreStale('ses_r4_ign_v6', 6)
+    await h.db
+      .prepare(
+        "UPDATE identra_session_meta SET security_version=0 WHERE identra_sid='ses_r4_ign_v0'",
+      )
+      .run()
+    // Deliver stale user.frozen at v5 while link is already active at v6
+    const staleFrozenRes = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_r4_ign_frozen_v5_${randomBytes(6).toString('hex')}`,
+      type: 'user.frozen',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_r4_ignore_stale',
+      securityVersion: 5,
+    })
+    assert.equal(staleFrozenRes.status, 200)
+    assert.deepEqual(await staleFrozenRes.json(), {
+      ok: true,
+      ignoredStale: true,
+      eventType: 'user.frozen',
+    })
+    const ignLinkAfter = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_r4_ignore_stale',
+    )
+    assert.equal(
+      ignLinkAfter?.status,
+      'active',
+      'Stale user.frozen must NOT overwrite newer active status',
+    )
+    assert.equal(ignLinkAfter?.lastSecurityVersion, 6)
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: jarIgnV4.header() }),
+      }),
+      null,
+      'ignore_stale user.frozen@5 must still revoke older v4 session',
+    )
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: jarIgnV0.header() }),
+      }),
+      null,
+      'ignore_stale user.frozen@5 must still revoke unversioned v0 session',
     )
     assert.ok(
       await auth.api.getSession({
-        headers: new Headers({ cookie: jarV6.header() }),
+        headers: new Headers({ cookie: jarIgnV6.header() }),
       }),
-      'Newer v6 session must survive v5 revocation',
+      'ignore_stale user.frozen@5 must preserve newer v6 session',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraRevocationFence(
+          h.db,
+          ISSUER_URL,
+          'usr_r4_ignore_stale',
+        )
+      ).minSecurityVersion,
+      5,
+    )
+
+    // 16g. SQL-guarded grantFenceInitiatedAt in upsertIdentraIdentityLink prevents stale callback from revoking a newer post-grant link
+    const grantRaceUser = await h.createVerifiedLocalUser({
+      email: 'r4-grant-race@example.com',
+      password: testPwd,
+    })
+    const grantFenceNowIso = new Date().toISOString()
+    const grantRaceWh = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_r4_grant_sql_${randomBytes(6).toString('hex')}`,
+      type: 'grant.revoked',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_r4_grant_race',
+      securityVersion: 2,
+    })
+    assert.equal(grantRaceWh.status, 200)
+
+    // Pre-grant initiation time is rejected atomically inside SQL INSERT (expectedExisting: null)
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_r4_grant_race',
+        userId: grantRaceUser.userId,
+        status: 'active',
+        lastSecurityVersion: 2,
+        expectedExisting: null,
+        grantFenceInitiatedAt: new Date(
+          Date.parse(grantFenceNowIso) - 10_000,
+        ).toISOString(),
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'account_revoked',
+    )
+    assert.equal(
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_r4_grant_race',
+      ),
+      null,
+    )
+
+    // Start stale link auth A (initiated before grant.revoked) and fresh link auth B (initiated after grant.revoked)
+    const linkStartA = await h.request('/api/auth/identra/link', {
+      jar: grantRaceUser.jar,
+    })
+    const authUrlA = linkStartA.headers.get('location')!
+    const stateA = new URL(authUrlA).searchParams.get('state')!
+    const txCookieA = grantRaceUser.jar.get(
+      identraUtils.IDENTRA_TX_BINDING_COOKIE,
+    )!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(
+        new Date(Date.parse(grantFenceNowIso) - 10_000).toISOString(),
+        stateA,
+      )
+      .run()
+
+    const linkStartB = await h.request('/api/auth/identra/link', {
+      jar: grantRaceUser.jar,
+    })
+    const authUrlB = linkStartB.headers.get('location')!
+    const stateB = new URL(authUrlB).searchParams.get('state')!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(
+        new Date(Date.parse(grantFenceNowIso) + 5_000).toISOString(),
+        stateB,
+      )
+      .run()
+
+    // Post-grant authorization B links cleanly and sets active link
+    const cbB = provider.authorize(authUrlB, {
+      sub: 'usr_r4_grant_race',
+      email: 'r4-grant-race@example.com',
+      emailVerified: true,
+      sid: 'ses_r4_grant_b',
+      securityVersion: 2,
+    })
+    const cbResB = await h.request(cbB, { jar: grantRaceUser.jar })
+    assert.equal(cbResB.status, 302)
+    assert.equal(
+      cbResB.headers.get('location'),
+      '/account?identra=linked#security',
+    )
+
+    // Stale pre-grant callback A runs afterward: rejected with account_revoked AND leaves B's active link untouched!
+    const jarA = grantRaceUser.jar.clone()
+    jarA.set(identraUtils.IDENTRA_TX_BINDING_COOKIE, txCookieA)
+    const cbA = provider.authorize(authUrlA, {
+      sub: 'usr_r4_grant_race',
+      email: 'r4-grant-race@example.com',
+      emailVerified: true,
+      sid: 'ses_r4_grant_a',
+      securityVersion: 2,
+    })
+    const cbResA = await h.request(cbA, { jar: jarA })
+    assert.equal(cbResA.status, 302)
+    assert.equal(
+      cbResA.headers.get('location'),
+      '/account?identra_error=account_revoked#security',
+    )
+    const finalGrantRaceLink =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_r4_grant_race',
+      )
+    assert.equal(
+      finalGrantRaceLink?.status,
+      'active',
+      'Stale pre-grant callback must NEVER revoke a link written by a later post-grant authorization',
     )
   } finally {
     await h.dispose()
