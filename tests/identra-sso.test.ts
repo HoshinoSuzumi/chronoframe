@@ -718,6 +718,10 @@ async function createMiniflareD1() {
       files.includes('0052_identra_sso.sql'),
       'Migration 0052_identra_sso.sql must exist',
     )
+    assert.ok(
+      files.includes('0053_heal_grant_revoked_identra_links.sql'),
+      'Migration 0053_heal_grant_revoked_identra_links.sql must exist',
+    )
     for (const file of files) {
       const sql = await readFile(new URL(file, migrationsDir), 'utf8')
       for (const statement of splitSqlQuery(sql.replace(/^--.*$/gm, ''))
@@ -3923,7 +3927,7 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       'frozen',
     )
 
-    // 7) user.deleted (sets status='revoked')
+    // 7) user.deleted (sets status='revoked' and blocks future login with account_revoked)
     const deletedRes = await postSignedWebhook(
       makeEvent('user.deleted', { securityVersion: 9 }),
     )
@@ -3937,13 +3941,65 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       ).status,
       'revoked',
     )
+    const deletedLoginJar = new CookieJar()
+    const deletedLoginStart = await h.request('/api/auth/identra/login', {
+      jar: deletedLoginJar,
+    })
+    const deletedLoginCb = provider.authorize(
+      deletedLoginStart.headers.get('location')!,
+      {
+        sub: 'usr_wh_main_01',
+        email: 'wh-main@example.com',
+        emailVerified: true,
+        sid: 'ses_wh_deleted_retry',
+        securityVersion: 9,
+      },
+    )
+    const deletedLoginCbRes = await h.request(deletedLoginCb, {
+      jar: deletedLoginJar,
+    })
+    assert.equal(deletedLoginCbRes.status, 302)
+    assert.equal(
+      deletedLoginCbRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
 
-    // 8) grant.revoked (on a second active user -> revokes sessions + sets status='revoked')
+    // 8) grant.revoked (on a second active user -> revokes active sessions & blocks stale pre-revocation
+    // callbacks, while keeping status='active' so fresh post-revocation re-consent succeeds)
     const grantJar = await loginSub(
       'usr_wh_grant_02',
       'wh-grant@example.com',
       'ses_grant_1',
     )
+    const grantLinkRow = (await h.db
+      .prepare('SELECT user_id FROM identra_identity_links WHERE subject=?')
+      .bind('usr_wh_grant_02')
+      .first()) as { user_id: number }
+    const grantAuthCtx = await auth.$context
+    const grantLocalSession = await grantAuthCtx.internalAdapter.createSession(
+      String(grantLinkRow.user_id),
+      false,
+    )
+    assert.ok(
+      await h.db
+        .prepare('SELECT id FROM platform_auth_sessions WHERE id=?')
+        .bind(Number(grantLocalSession.id))
+        .first(),
+    )
+    // Start an in-flight login BEFORE grant.revoked arrives
+    const staleGrantJar = new CookieJar()
+    const staleGrantStart = await h.request('/api/auth/identra/login', {
+      jar: staleGrantJar,
+    })
+    const staleGrantAuthUrl = staleGrantStart.headers.get('location')!
+    const staleGrantState = new URL(staleGrantAuthUrl).searchParams.get(
+      'state',
+    )!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(new Date(Date.now() - 10_000).toISOString(), staleGrantState)
+      .run()
+
     const grantRes = await postSignedWebhook(
       makeEvent('grant.revoked', {
         sub: 'usr_wh_grant_02',
@@ -3958,13 +4014,73 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       null,
     )
     assert.equal(
+      await h.db
+        .prepare('SELECT id FROM platform_auth_sessions WHERE id=?')
+        .bind(Number(grantLocalSession.id))
+        .first(),
+      null,
+      'grant.revoked must also revoke linked user sessions',
+    )
+    assert.equal(
       (
         (await h.db
           .prepare('SELECT status FROM identra_identity_links WHERE subject=?')
           .bind('usr_wh_grant_02')
           .first()) as { status: string }
       ).status,
-      'revoked',
+      'active',
+      'grant.revoked must keep link status active so re-consent can sign in again',
+    )
+
+    // Stale pre-revocation callback must still be rejected with account_revoked
+    const staleGrantCb = provider.authorize(staleGrantAuthUrl, {
+      sub: 'usr_wh_grant_02',
+      email: 'wh-grant@example.com',
+      emailVerified: true,
+      sid: 'ses_grant_stale',
+      securityVersion: 2,
+    })
+    const staleGrantCbRes = await h.request(staleGrantCb, {
+      jar: staleGrantJar,
+    })
+    assert.equal(staleGrantCbRes.status, 302)
+    assert.equal(
+      staleGrantCbRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(staleGrantJar.get('__Host-chronoframe-auth'), undefined)
+
+    // Fresh post-revocation re-consent login succeeds and mints a new session (even with older authTime)
+    const reconsentGrantJar = new CookieJar()
+    const reconsentGrantStart = await h.request('/api/auth/identra/login', {
+      jar: reconsentGrantJar,
+    })
+    const reconsentGrantAuthUrl = reconsentGrantStart.headers.get('location')!
+    const reconsentGrantState = new URL(reconsentGrantAuthUrl).searchParams.get(
+      'state',
+    )!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(new Date(Date.now() + 5_000).toISOString(), reconsentGrantState)
+      .run()
+    const reconsentGrantCb = provider.authorize(reconsentGrantAuthUrl, {
+      sub: 'usr_wh_grant_02',
+      email: 'wh-grant@example.com',
+      emailVerified: true,
+      sid: 'ses_grant_reconsent',
+      authTime: Math.floor(Date.now() / 1000) - 3600,
+      securityVersion: 2,
+    })
+    const reconsentGrantCbRes = await h.request(reconsentGrantCb, {
+      jar: reconsentGrantJar,
+    })
+    assert.equal(reconsentGrantCbRes.status, 302)
+    assert.equal(reconsentGrantCbRes.headers.get('location'), '/workspace')
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: reconsentGrantJar.header() }),
+      }),
+      'Fresh post-revocation re-consent login must mint a valid session',
     )
   } finally {
     await h.dispose()
@@ -7274,6 +7390,348 @@ test('16. Round-3 regressions: raced onboarding version retry, preserved initiat
       finalGrantRaceLink?.status,
       'active',
       'Stale pre-grant callback must NEVER revoke a link written by a later post-grant authorization',
+    )
+  } finally {
+    await h.dispose()
+  }
+})
+
+/* ========================================================================== */
+/* 17. Cloudflare Workers (`workerd`) Strict-`this` Fetch Regression Tests    */
+/* ========================================================================== */
+
+test('17. Cloudflare Workers strict-this fetch never triggers Illegal invocation in discovery probe, IdentraClient, or avatar fetch', async () => {
+  const provider = createMockIdentraProvider()
+  provider.setAvatarHandler(
+    () =>
+      new Response(VALID_PNG_BYTES, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+  )
+
+  let strictCalls = 0
+  function strictFetch(
+    this: unknown,
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError('Illegal invocation')
+    }
+    strictCalls += 1
+    return provider.mockFetch(input, init)
+  }
+  const workerdStrictFetch = strictFetch as typeof globalThis.fetch
+
+  // 17a. Passing a strict-this custom fetch directly to testIdentraSsoConnection
+  const probeWithCustomStrict = await testIdentraSsoConnection(
+    {
+      issuerUrl: ISSUER_URL,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+    },
+    { fetch: workerdStrictFetch },
+  )
+  assert.equal(probeWithCustomStrict.ok, true)
+  assert.equal(probeWithCustomStrict.issuer, ISSUER_URL)
+  assert.equal(probeWithCustomStrict.es256KeyCount, 1)
+  assert.ok(strictCalls >= 2)
+
+  // 17b. Passing a strict-this fetch to fetchAndValidateIdentraAvatar (must not call options.fetchFn)
+  const callsBeforeAvatar = strictCalls
+  const avatarDataUri = await identraAvatarUtils.fetchAndValidateIdentraAvatar({
+    avatarUrl: `${ISSUER_URL}/api/v1/avatars/usr_strict_workerd`,
+    issuerUrl: ISSUER_URL,
+    allowInsecureRequests: false,
+    fetchFn: workerdStrictFetch,
+  })
+  assert.match(avatarDataUri, /^data:image\/png;base64,/)
+  assert.equal(strictCalls, callsBeforeAvatar + 1)
+
+  // 17c. Passing a strict-this fetch to getIdentraClient (fetchOverride & test override)
+  const strictRuntime: identraPlatform.IdentraSsoRuntimeConfig = {
+    enabled: true,
+    mode: 'optional',
+    issuerUrl: ISSUER_URL,
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    webhookSecret: WEBHOOK_SECRET_CURRENT,
+    webhookSecrets: [WEBHOOK_SECRET_CURRENT],
+    buttonLabel: 'Uniiem ID',
+    revision: 1,
+    updatedAt: null,
+    updatedBy: 1,
+    isRuntimeConfigured: true,
+  }
+  const overrideClient = await getIdentraClient(strictRuntime, {
+    portalOrigin: PORTAL_ORIGIN,
+    fetchOverride: workerdStrictFetch,
+  })
+  const discoveredViaOverride = await overrideClient.discover({
+    forceRefresh: true,
+  })
+  assert.equal(discoveredViaOverride.issuer, ISSUER_URL)
+
+  // 17d. Passing unbound globalThis.fetch or omitting fetch when globalThis.fetch enforces workerd receiver rules
+  const originalGlobalFetch = globalThis.fetch
+  try {
+    setIdentraFetchForTest(null)
+    clearIdentraClientCacheForTest()
+    globalThis.fetch = workerdStrictFetch
+
+    const probeWithGlobalFetch = await testIdentraSsoConnection(
+      {
+        issuerUrl: ISSUER_URL,
+        clientId: CLIENT_ID,
+        clientSecret: CLIENT_SECRET,
+      },
+      { fetch: globalThis.fetch },
+    )
+    assert.equal(probeWithGlobalFetch.ok, true)
+    assert.equal(probeWithGlobalFetch.es256KeyCount, 1)
+
+    const probeWithOmittedFetch = await testIdentraSsoConnection({
+      issuerUrl: ISSUER_URL,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+    })
+    assert.equal(probeWithOmittedFetch.ok, true)
+    assert.equal(probeWithOmittedFetch.es256KeyCount, 1)
+
+    const avatarWithGlobalFetch =
+      await identraAvatarUtils.fetchAndValidateIdentraAvatar({
+        avatarUrl: `${ISSUER_URL}/api/v1/avatars/usr_strict_global`,
+        issuerUrl: ISSUER_URL,
+        allowInsecureRequests: false,
+        fetchFn: globalThis.fetch,
+      })
+    assert.match(avatarWithGlobalFetch, /^data:image\/png;base64,/)
+
+    const avatarWithDefaultFetch =
+      await identraAvatarUtils.fetchAndValidateIdentraAvatar({
+        avatarUrl: `${ISSUER_URL}/api/v1/avatars/usr_strict_default`,
+        issuerUrl: ISSUER_URL,
+        allowInsecureRequests: false,
+      })
+    assert.match(avatarWithDefaultFetch, /^data:image\/png;base64,/)
+
+    const globalClient = await getIdentraClient(strictRuntime, {
+      portalOrigin: PORTAL_ORIGIN,
+    })
+    const discoveredViaGlobal = await globalClient.discover({
+      forceRefresh: true,
+    })
+    assert.equal(discoveredViaGlobal.issuer, ISSUER_URL)
+
+    // 17e. Cloudflare Service Binding `IDENTRA.fetch` preserves its binding `this` receiver
+    let bindingCalls = 0
+    const strictBinding = {
+      fetch(this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+        if (this !== strictBinding) {
+          throw new TypeError('Illegal invocation')
+        }
+        bindingCalls += 1
+        return provider.mockFetch(input, init)
+      },
+    }
+    const bindingClient = await getIdentraClient(strictRuntime, {
+      portalOrigin: PORTAL_ORIGIN,
+      cfEnv: { IDENTRA: strictBinding },
+    })
+    const discoveredViaBinding = await bindingClient.discover({
+      forceRefresh: true,
+    })
+    assert.equal(discoveredViaBinding.issuer, ISSUER_URL)
+    assert.ok(bindingCalls >= 1)
+  } finally {
+    globalThis.fetch = originalGlobalFetch
+    setIdentraFetchForTest(null)
+    clearIdentraClientCacheForTest()
+  }
+})
+
+/* ========================================================================== */
+/* 18. Migration 0053: Heal grant.revoked-stuck links without unrevoking      */
+/*     user.deleted links                                                     */
+/* ========================================================================== */
+
+test('18. Migration 0053 heals grant.revoked-stuck links to active while preserving user.deleted revocations', async () => {
+  const h = await createCloudIdentraHarness()
+  const provider = createMockIdentraProvider()
+  try {
+    setIdentraFetchForTest(provider.mockFetch)
+    await h.enableIdentraSso({ mode: 'optional' })
+    const auth = createAccountAuth(
+      h.db as unknown as Parameters<typeof createAccountAuth>[0],
+      {
+        portalOrigin: PORTAL_ORIGIN,
+        secret: h.runtimeConfig.platform.secret,
+        emailFrom: h.runtimeConfig.platform.emailFrom,
+      },
+      h.emailBinding,
+    )
+
+    const loginSub = async (sub: string, email: string, sid: string) => {
+      const jar = new CookieJar()
+      const start = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(start.headers.get('location')!, {
+        sub,
+        email,
+        emailVerified: true,
+        sid,
+        securityVersion: 1,
+      })
+      const cbRes = await h.request(cb, { jar })
+      assert.equal(cbRes.status, 302)
+      assert.equal(cbRes.headers.get('location'), '/workspace')
+      return jar
+    }
+
+    await loginSub('usr_heal_grant_only', 'heal-grant@example.com', 'ses_h1')
+    await loginSub('usr_heal_deleted_only', 'heal-del@example.com', 'ses_h2')
+    await loginSub(
+      'usr_heal_grant_then_deleted',
+      'heal-both@example.com',
+      'ses_h3',
+    )
+
+    const t1 = '2026-12-30T10:00:00.000Z'
+    const t2 = '2026-12-30T10:05:00.000Z'
+    const t3 = '2026-12-30T10:10:00.000Z'
+
+    // Simulate old buggy grant.revoked on usr_heal_grant_only (status='revoked' + fence:grant)
+    await h.db.batch([
+      identraPlatform.prepareIdentraGrantRevocationFence(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_grant_only',
+        t1,
+      ),
+      h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+        )
+        .bind(t1, ISSUER_URL, 'usr_heal_grant_only'),
+    ])
+
+    // Simulate permanent user.deleted on usr_heal_deleted_only (no fence:grant)
+    await identraWebhookUtils.applyIdentraWebhookResult(
+      h.db,
+      ISSUER_URL,
+      {
+        kind: 'security_event',
+        event: {
+          iss: ISSUER_URL,
+          aud: CLIENT_ID,
+          jti: `evt_heal_del_only_${randomBytes(6).toString('hex')}`,
+          type: 'user.deleted',
+          iat: Math.floor(Date.parse(t2) / 1000),
+          exp: Math.floor(Date.parse(t2) / 1000) + 300,
+          sub: 'usr_heal_deleted_only',
+          securityVersion: 3,
+        },
+      },
+      t2,
+    )
+
+    // Simulate grant.revoked THEN user.deleted on usr_heal_grant_then_deleted
+    await h.db.batch([
+      identraPlatform.prepareIdentraGrantRevocationFence(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_grant_then_deleted',
+        t1,
+      ),
+      h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+        )
+        .bind(t1, ISSUER_URL, 'usr_heal_grant_then_deleted'),
+    ])
+    await identraWebhookUtils.applyIdentraWebhookResult(
+      h.db,
+      ISSUER_URL,
+      {
+        kind: 'security_event',
+        event: {
+          iss: ISSUER_URL,
+          aud: CLIENT_ID,
+          jti: `evt_heal_del_both_${randomBytes(6).toString('hex')}`,
+          type: 'user.deleted',
+          iat: Math.floor(Date.parse(t3) / 1000),
+          exp: Math.floor(Date.parse(t3) / 1000) + 300,
+          sub: 'usr_heal_grant_then_deleted',
+          securityVersion: 4,
+        },
+      },
+      t3,
+    )
+
+    const migrationSql = await readFile(
+      new URL(
+        '../packages/platform/migrations/0053_heal_grant_revoked_identra_links.sql',
+        import.meta.url,
+      ),
+      'utf8',
+    )
+    const runMigration = async () => {
+      for (const statement of splitSqlQuery(
+        migrationSql.replace(/^--.*$/gm, ''),
+      )
+        .map((s) => s.trim())
+        .filter(Boolean)) {
+        await h.db.prepare(statement).run()
+      }
+    }
+
+    // Run twice to verify idempotency
+    await runMigration()
+    await runMigration()
+
+    const grantOnlyLink = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_heal_grant_only',
+    )
+    const deletedOnlyLink =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_deleted_only',
+      )
+    const bothLink = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_heal_grant_then_deleted',
+    )
+
+    assert.equal(
+      grantOnlyLink?.status,
+      'active',
+      'Migration 0053 must heal grant.revoked-stuck link back to active',
+    )
+    assert.equal(
+      deletedOnlyLink?.status,
+      'revoked',
+      'Migration 0053 must NOT unrevoke a user.deleted link',
+    )
+    assert.equal(
+      bothLink?.status,
+      'revoked',
+      'Migration 0053 must NOT unrevoke a user who had grant.revoked followed by user.deleted',
+    )
+
+    // Healed user can now re-authorize and sign in cleanly
+    const healedJar = await loginSub(
+      'usr_heal_grant_only',
+      'heal-grant@example.com',
+      'ses_h1_reconsent',
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: healedJar.header() }),
+      }),
     )
   } finally {
     await h.dispose()

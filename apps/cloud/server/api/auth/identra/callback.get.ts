@@ -318,6 +318,21 @@ export default defineEventHandler(async (event) => {
       return redirectError('account_suspended')
     }
 
+    const preExistingLoginFence = await getIdentraRevocationFence(
+      db,
+      issuer,
+      subject,
+      identity.sessionId ?? null,
+    )
+    if (
+      isIdentraGrantRevokedForInitiation(
+        preExistingLoginFence.grantRevokedAtMs,
+        tx.createdAt,
+      )
+    ) {
+      return redirectError('account_revoked')
+    }
+
     await updateIdentraIdentityLinkProfile(db, {
       issuer,
       subject,

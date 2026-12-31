@@ -836,6 +836,14 @@ export async function testIdentraSsoConnection(
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS
   const clientId = input.clientId?.trim() || 'connectivity-probe'
   const clientSecret = input.clientSecret?.trim() || undefined
+  const customFetch = opts?.fetch
+  // Wrap non-global custom fetch so `IdentraClient`/`DiscoveryCache` invoking
+  // `this.customFetch(...)` never triggers `Illegal invocation` on strict-`this`
+  // fetch implementations (e.g. Cloudflare Workers `workerd`).
+  const safeFetch: typeof globalThis.fetch | undefined =
+    customFetch && customFetch !== globalThis.fetch
+      ? (fetchInput, init) => customFetch(fetchInput, init)
+      : undefined
 
   let discoveredIssuer = issuerUrl
   let authorizationEndpoint: string | null = null
@@ -854,7 +862,7 @@ export async function testIdentraSsoConnection(
       redirectUri: 'https://chronoframe.invalid/api/auth/identra/callback',
       allowInsecureRequests,
       timeoutMs,
-      ...(opts?.fetch ? { fetch: opts.fetch } : {}),
+      ...(safeFetch ? { fetch: safeFetch } : {}),
     })
     const metadata = await client.discover({ forceRefresh: true })
     if (typeof metadata.issuer === 'string' && metadata.issuer.trim()) {
@@ -948,15 +956,17 @@ export async function testIdentraSsoConnection(
     })
   }
 
-  const fetchFn = opts?.fetch ?? globalThis.fetch
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const response = await fetchFn(jwksUri, {
+    const jwksInit: RequestInit = {
       method: 'GET',
       headers: { accept: 'application/json' },
       signal: controller.signal,
-    })
+    }
+    const response = await (safeFetch
+      ? safeFetch(jwksUri, jwksInit)
+      : globalThis.fetch(jwksUri, jwksInit))
     if (!response.ok) {
       return emptyResult(`JWKS endpoint returned HTTP ${response.status}`, {
         issuer: discoveredIssuer,
