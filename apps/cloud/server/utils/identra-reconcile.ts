@@ -302,7 +302,7 @@ export async function reconcileIdentraRevocations(
                   latestLink?.status === 'frozen' &&
                   latestLink.lastSecurityVersion < state.securityVersion
                 ) {
-                  await updateIdentraIdentityLinkStatus(db, {
+                  const refroze = await updateIdentraIdentityLinkStatus(db, {
                     issuer: runtime.issuerUrl,
                     subject: state.sub,
                     status: 'frozen',
@@ -311,6 +311,19 @@ export async function reconcileIdentraRevocations(
                     maxCurrentSecurityVersion: state.securityVersion,
                     nowIso,
                   })
+                  if (!refroze) {
+                    const afterRetry = await getIdentraIdentityLinkBySubject(
+                      db,
+                      runtime.issuerUrl,
+                      state.sub,
+                    )
+                    if (
+                      afterRetry &&
+                      afterRetry.lastSecurityVersion > state.securityVersion
+                    ) {
+                      shouldCleanup = false
+                    }
+                  }
                 }
               }
             }
