@@ -1,6 +1,7 @@
 import { MAX_REVOCATION_CHECK_BATCH_SIZE } from '@uniiem/identra/constants'
 import type { PlatformD1 } from '@chronoframe/platform'
 import {
+  getIdentraIdentityLinkBySubject,
   healGrantRevokedIdentraIdentityLink,
   identraSsoRuntimeConfig,
   invalidateIdentraPendingOnboardingBySubject,
@@ -212,9 +213,38 @@ export async function reconcileIdentraRevocations(
         continue
       }
       if (state.deletionRequested || state.frozen) {
+        let shouldCleanup = true
         if (link) {
           if (isGrantRevokedCandidate) {
-            if (!state.deletionRequested) {
+            if (state.deletionRequested) {
+              // Keep `revoked` links strictly `revoked`, but if a concurrent callback
+              // already healed the link to `active` at <= `state.securityVersion`,
+              // freeze it immediately so the subject cannot remain active.
+              const frozeActive = await updateIdentraIdentityLinkStatus(db, {
+                issuer: runtime.issuerUrl,
+                subject: state.sub,
+                status: 'frozen',
+                securityVersion: state.securityVersion,
+                expectedStatus: 'active',
+                maxCurrentSecurityVersion: state.securityVersion,
+                nowIso,
+              })
+              if (frozeActive) {
+                frozenCount += 1
+              } else {
+                const latestLink = await getIdentraIdentityLinkBySubject(
+                  db,
+                  runtime.issuerUrl,
+                  state.sub,
+                )
+                if (
+                  latestLink &&
+                  latestLink.lastSecurityVersion > state.securityVersion
+                ) {
+                  shouldCleanup = false
+                }
+              }
+            } else {
               // Subject is frozen (not pending deletion): transition legacy
               // grant-revoked link to `frozen` so future `user.unfrozen` can lift it.
               const applied = await healGrantRevokedIdentraIdentityLink(db, {
@@ -225,13 +255,65 @@ export async function reconcileIdentraRevocations(
                 expectedSecurityVersion: link.lastSecurityVersion,
                 nowIso,
               })
-              if (!applied) {
-                continue
+              if (applied) {
+                frozenCount += 1
+              } else {
+                const latestLink = await getIdentraIdentityLinkBySubject(
+                  db,
+                  runtime.issuerUrl,
+                  state.sub,
+                )
+                if (
+                  latestLink &&
+                  latestLink.lastSecurityVersion > state.securityVersion
+                ) {
+                  shouldCleanup = false
+                } else if (latestLink?.status === 'active') {
+                  // A concurrent callback healed `revoked` -> `active` after our snapshot;
+                  // freeze the active link now and still run fence + session revocation below.
+                  const frozeActive = await updateIdentraIdentityLinkStatus(
+                    db,
+                    {
+                      issuer: runtime.issuerUrl,
+                      subject: state.sub,
+                      status: 'frozen',
+                      securityVersion: state.securityVersion,
+                      expectedStatus: 'active',
+                      maxCurrentSecurityVersion: state.securityVersion,
+                      nowIso,
+                    },
+                  )
+                  if (frozeActive) {
+                    frozenCount += 1
+                  } else {
+                    const afterRetry = await getIdentraIdentityLinkBySubject(
+                      db,
+                      runtime.issuerUrl,
+                      state.sub,
+                    )
+                    if (
+                      afterRetry &&
+                      afterRetry.lastSecurityVersion > state.securityVersion
+                    ) {
+                      shouldCleanup = false
+                    }
+                  }
+                } else if (
+                  latestLink?.status === 'frozen' &&
+                  latestLink.lastSecurityVersion < state.securityVersion
+                ) {
+                  await updateIdentraIdentityLinkStatus(db, {
+                    issuer: runtime.issuerUrl,
+                    subject: state.sub,
+                    status: 'frozen',
+                    securityVersion: state.securityVersion,
+                    expectedStatus: 'frozen',
+                    maxCurrentSecurityVersion: state.securityVersion,
+                    nowIso,
+                  })
+                }
               }
-              frozenCount += 1
             }
-            // When `deletionRequested === true`, keep the link `revoked` (never
-            // relax it to `frozen`), while still fencing and revoking stray sessions.
           } else {
             const applied = await updateIdentraIdentityLinkStatus(db, {
               issuer: runtime.issuerUrl,
@@ -242,12 +324,14 @@ export async function reconcileIdentraRevocations(
               nowIso,
             })
             if (!applied) {
-              continue
-            }
-            if (link.status !== 'frozen') {
+              shouldCleanup = false
+            } else if (link.status !== 'frozen') {
               frozenCount += 1
             }
           }
+        }
+        if (!shouldCleanup) {
+          continue
         }
         if (state.securityVersion > 0) {
           await prepareIdentraSubjectVersionFence(

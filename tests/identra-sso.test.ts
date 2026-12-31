@@ -9025,6 +9025,260 @@ test('18. Provider-verified reconciliation and callback heal legacy grant.revoke
       null,
       'Pre-cutoff pending onboarding must still be invalidated when heal CAS returns false',
     )
+
+    // 18h. Failed frozen-heal CAS after a concurrent callback healed `revoked` -> `active`
+    // and minted a session: reconciliation must re-read the link, freeze the active link,
+    // persist the subject-version fence, invalidate pending onboarding, and revoke the session!
+    // Also verify a stale freeze never regresses a newer-version `active` link or its session.
+    await loginSub(
+      'usr_heal_frozen_race',
+      'heal-frozen-race@example.com',
+      'ses_h15_init',
+      2,
+    )
+    await loginSub(
+      'usr_heal_delreq_race',
+      'heal-delreq-race@example.com',
+      'ses_h16_init',
+      2,
+    )
+    const staleKeepJar = await loginSub(
+      'usr_heal_stale_freeze_race',
+      'heal-stale-freeze@example.com',
+      'ses_h17_v6',
+      6,
+    )
+    const raceNowMs = Date.now()
+    const tRaceGrant = new Date(raceNowMs - 120_000).toISOString()
+    const raceFutureIso = new Date(raceNowMs + 600_000).toISOString()
+    for (const sub of [
+      'usr_heal_frozen_race',
+      'usr_heal_delreq_race',
+      'usr_heal_stale_freeze_race',
+    ]) {
+      await h.db.batch([
+        identraPlatform.prepareIdentraGrantRevocationFence(
+          h.db,
+          ISSUER_URL,
+          sub,
+          tRaceGrant,
+        ),
+        h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='revoked', last_security_version=2, updated_at=? WHERE issuer=? AND subject=?",
+          )
+          .bind(tRaceGrant, ISSUER_URL, sub),
+      ])
+    }
+    const frozenRaceObToken =
+      await identraPlatform.createIdentraPendingOnboarding(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_heal_frozen_race',
+        identraSid: 'ses_h15_ob',
+        externalEmail: 'heal-frozen-race@example.com',
+        externalEmailVerified: true,
+        securityVersion: 2,
+        expiresAt: raceFutureIso,
+      })
+
+    const racedJars: { frozen?: CookieJar; delreq?: CookieJar } = {}
+    let simulatedCallbackRaces = false
+
+    provider.setRevocationHandler(async (body) => {
+      const requested = new Set(
+        Array.isArray(body.subjects) ? (body.subjects as string[]) : [],
+      )
+      // When reconciliation calls checkRevocation for the batch, first let concurrent
+      // callbacks see active@2, heal `revoked` -> `active`, and mint sessions; also
+      // advance `usr_heal_stale_freeze_race` to active@6 (newer than stale freeze@4).
+      if (
+        !simulatedCallbackRaces &&
+        requested.has('usr_heal_frozen_race') &&
+        requested.has('usr_heal_delreq_race') &&
+        requested.has('usr_heal_stale_freeze_race')
+      ) {
+        simulatedCallbackRaces = true
+        // Callback 1 heals `usr_heal_frozen_race` at active@2 and mints a session
+        const cb1Jar = new CookieJar()
+        const cb1Start = await h.request('/api/auth/identra/login', {
+          jar: cb1Jar,
+        })
+        const cb1Res = await h.request(
+          provider.authorize(cb1Start.headers.get('location')!, {
+            sub: 'usr_heal_frozen_race',
+            email: 'heal-frozen-race@example.com',
+            emailVerified: true,
+            sid: 'ses_h15_raced_cb',
+            securityVersion: 2,
+          }),
+          { jar: cb1Jar },
+        )
+        assert.equal(cb1Res.status, 302)
+        assert.equal(cb1Res.headers.get('location'), '/workspace')
+        racedJars.frozen = cb1Jar
+
+        // Callback 2 heals `usr_heal_delreq_race` at active@2 and mints a session
+        const cb2Jar = new CookieJar()
+        const cb2Start = await h.request('/api/auth/identra/login', {
+          jar: cb2Jar,
+        })
+        const cb2Res = await h.request(
+          provider.authorize(cb2Start.headers.get('location')!, {
+            sub: 'usr_heal_delreq_race',
+            email: 'heal-delreq-race@example.com',
+            emailVerified: true,
+            sid: 'ses_h16_raced_cb',
+            securityVersion: 2,
+          }),
+          { jar: cb2Jar },
+        )
+        assert.equal(cb2Res.status, 302)
+        assert.equal(cb2Res.headers.get('location'), '/workspace')
+        racedJars.delreq = cb2Jar
+
+        // Concurrent newer unfreeze advances `usr_heal_stale_freeze_race` to active@6
+        await h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='active', last_security_version=6 WHERE issuer=? AND subject='usr_heal_stale_freeze_race'",
+          )
+          .bind(ISSUER_URL)
+          .run()
+
+        // Reconciliation itself now receives the later freeze@3, deletionRequested@3, and stale freeze@4
+        return Response.json({
+          checkedAt: new Date(raceNowMs).toISOString(),
+          subjects: [
+            {
+              sub: 'usr_heal_frozen_race',
+              frozen: true,
+              deletionRequested: false,
+              securityVersion: 3,
+              revokedBefore: null,
+            },
+            {
+              sub: 'usr_heal_delreq_race',
+              frozen: false,
+              deletionRequested: true,
+              securityVersion: 3,
+              revokedBefore: null,
+            },
+            {
+              sub: 'usr_heal_stale_freeze_race',
+              frozen: true,
+              deletionRequested: false,
+              securityVersion: 4,
+              revokedBefore: null,
+            },
+          ],
+          sessions: [],
+        })
+      }
+
+      // Single-subject live checks from the concurrent callbacks observe pre-freeze active@2
+      const subjects: Array<Record<string, unknown>> = []
+      if (requested.has('usr_heal_frozen_race')) {
+        subjects.push({
+          sub: 'usr_heal_frozen_race',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_delreq_race')) {
+        subjects.push({
+          sub: 'usr_heal_delreq_race',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: null,
+        })
+      }
+      return Response.json({
+        checkedAt: new Date(raceNowMs).toISOString(),
+        subjects,
+        sessions: [],
+      })
+    })
+
+    const frozenRaceReport = await reconcileIdentraRevocations(h.db, {
+      encryptionSecret: h.storageSecret,
+      portalOrigin: PORTAL_ORIGIN,
+      now: raceNowMs,
+      fetch: provider.mockFetch,
+    })
+    assert.equal(simulatedCallbackRaces, true)
+    assert.ok(racedJars.frozen)
+    assert.ok(racedJars.delreq)
+    assert.equal(frozenRaceReport.frozenCount, 2)
+
+    // Frozen raced subject: re-read applied `frozen@3`, persisted version fence,
+    // invalidated onboarding, and revoked the callback-minted session!
+    const frozenRaceLink =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_frozen_race',
+      )
+    assert.equal(frozenRaceLink?.status, 'frozen')
+    assert.equal(frozenRaceLink?.lastSecurityVersion, 3)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraRevocationFence(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_frozen_race',
+        )
+      ).minSecurityVersion,
+      3,
+    )
+    assert.equal(
+      await identraPlatform.getValidIdentraPendingOnboarding(
+        h.db,
+        frozenRaceObToken,
+        raceNowMs,
+      ),
+      null,
+    )
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: racedJars.frozen.header() }),
+      }),
+      null,
+      'Callback-minted session for a frozen subject must be revoked on the same reconciliation run',
+    )
+
+    // deletionRequested raced subject: re-read froze the callback-activated link and revoked its session!
+    const delreqRaceLink =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_delreq_race',
+      )
+    assert.equal(delreqRaceLink?.status, 'frozen')
+    assert.equal(delreqRaceLink?.lastSecurityVersion, 3)
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: racedJars.delreq.header() }),
+      }),
+      null,
+      'Callback-minted session for a deletionRequested subject must be revoked on the same reconciliation run',
+    )
+
+    // Stale freeze@4 must NOT regress newer active@6 or revoke its session!
+    const staleKeepLink = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_heal_stale_freeze_race',
+    )
+    assert.equal(staleKeepLink?.status, 'active')
+    assert.equal(staleKeepLink?.lastSecurityVersion, 6)
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: staleKeepJar.header() }),
+      }),
+      'Stale freeze must not revoke a newer-version active link session',
+    )
   } finally {
     await h.dispose()
   }
