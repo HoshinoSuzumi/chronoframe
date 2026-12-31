@@ -38,6 +38,7 @@ const step = ref<'credentials' | 'code' | 'second'>(
 )
 const isLocalFallback = route.query.local === '1'
 const isLoggedOut = route.query.logged_out === '1'
+const isManualSso = route.query.sso === 'manual'
 const initialIdentraError =
   typeof route.query.identra_error === 'string'
     ? route.query.identra_error.trim()
@@ -72,6 +73,7 @@ function shouldAutoRedirectIdentra() {
     identraPrimary() &&
     !isLocalFallback &&
     !isLoggedOut &&
+    !isManualSso &&
     !initialIdentraError &&
     !route.query.error &&
     !route.query.oauthError

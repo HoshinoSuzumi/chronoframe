@@ -208,16 +208,25 @@ function hasValidImageMagicBytes(mime: string, bytes: Uint8Array): boolean {
 async function readBoundedBytes(
   response: Response,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const contentLengthHeader = response.headers.get('content-length')
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader)
     if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined)
       throw new IdentraAvatarError(400, 'Avatar exceeds maximum size')
     }
   }
+  if (signal?.aborted) {
+    await response.body?.cancel().catch(() => undefined)
+    throw new IdentraAvatarError(502, 'Avatar fetch timed out')
+  }
   if (!response.body) {
     const buf = new Uint8Array(await response.arrayBuffer())
+    if (signal?.aborted) {
+      throw new IdentraAvatarError(502, 'Avatar fetch timed out')
+    }
     if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
       throw new IdentraAvatarError(400, 'Avatar size out of bounds')
     }
@@ -226,9 +235,29 @@ async function readBoundedBytes(
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
+  let rejectOnAbort: ((error: Error) => void) | null = null
+  const abortPromise = signal
+    ? new Promise<never>((_, reject) => {
+        rejectOnAbort = reject
+      })
+    : null
+  const onAbort = () => {
+    rejectOnAbort?.(new IdentraAvatarError(502, 'Avatar fetch timed out'))
+    void reader.cancel().catch(() => undefined)
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
   try {
     while (true) {
-      const { done, value } = await reader.read()
+      const readPromise = reader.read()
+      if (abortPromise) {
+        void readPromise.catch(() => undefined)
+      }
+      const { done, value } = abortPromise
+        ? await Promise.race([readPromise, abortPromise])
+        : await readPromise
+      if (signal?.aborted) {
+        throw new IdentraAvatarError(502, 'Avatar fetch timed out')
+      }
       if (done) break
       if (!value) continue
       total += value.byteLength
@@ -239,7 +268,11 @@ async function readBoundedBytes(
       chunks.push(value)
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort)
     reader.releaseLock()
+  }
+  if (signal?.aborted) {
+    throw new IdentraAvatarError(502, 'Avatar fetch timed out')
   }
   if (total === 0) {
     throw new IdentraAvatarError(400, 'Empty avatar response')
@@ -263,6 +296,7 @@ export async function fetchAndValidateIdentraAvatar(options: {
   allowInsecureRequests: boolean
   fetchFn: typeof globalThis.fetch
   nowMs?: number
+  timeoutMs?: number
 }): Promise<string> {
   const parsed = validateIdentraAvatarUrl(
     options.avatarUrl,
@@ -278,67 +312,96 @@ export async function fetchAndValidateIdentraAvatar(options: {
     fetchUrl.searchParams.delete('v')
   }
 
+  const timeoutMs =
+    options.timeoutMs !== undefined &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : AVATAR_FETCH_TIMEOUT_MS
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), AVATAR_FETCH_TIMEOUT_MS)
-  let response: Response
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let response: Response | undefined
+  let bodyHandled = false
   try {
-    response = await options.fetchFn(fetchUrl.toString(), {
-      method: 'GET',
-      redirect: 'error',
-      headers: {
-        accept: 'image/png, image/jpeg, image/webp, image/gif',
-      },
-      signal: controller.signal,
-    })
-  } catch {
-    throw new IdentraAvatarError(502, 'Unable to fetch avatar')
+    try {
+      response = await options.fetchFn(fetchUrl.toString(), {
+        method: 'GET',
+        redirect: 'error',
+        headers: {
+          accept: 'image/png, image/jpeg, image/webp, image/gif',
+        },
+        signal: controller.signal,
+      })
+    } catch {
+      throw new IdentraAvatarError(502, 'Unable to fetch avatar')
+    }
+
+    if (!response.ok) {
+      bodyHandled = true
+      await response.body?.cancel().catch(() => undefined)
+      throw new IdentraAvatarError(502, 'Avatar endpoint returned an error')
+    }
+
+    const rawContentType = (response.headers.get('content-type') || '')
+      .split(';')[0]!
+      .trim()
+      .toLowerCase()
+    const mime = rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType
+    if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+      bodyHandled = true
+      await response.body?.cancel().catch(() => undefined)
+      throw new IdentraAvatarError(400, 'Unsupported avatar content type')
+    }
+
+    let bytes: Uint8Array
+    try {
+      bytes = await readBoundedBytes(
+        response,
+        MAX_AVATAR_BYTES,
+        controller.signal,
+      )
+      bodyHandled = true
+    } catch (error) {
+      bodyHandled = true
+      if (error instanceof IdentraAvatarError) throw error
+      throw new IdentraAvatarError(502, 'Unable to fetch avatar')
+    }
+
+    if (!hasValidImageMagicBytes(mime, bytes)) {
+      throw new IdentraAvatarError(400, 'Invalid avatar image data')
+    }
+
+    if (INLINE_PROFILE_MIMES.has(mime)) {
+      const dataUri = `data:${mime};base64,${encodeBase64(bytes)}`
+      if (dataUri.length <= MAX_INLINE_DATA_URI_LENGTH) {
+        parseAccountProfile({ name: 'Avatar', image: dataUri })
+        return dataUri
+      }
+    }
+
+    if (parsed.protocol === 'https:') {
+      const storedUrl = new URL(parsed.toString())
+      if (
+        storedUrl.origin === issuer.origin &&
+        storedUrl.pathname.startsWith('/api/v1/avatars/')
+      ) {
+        storedUrl.searchParams.set('v', String(options.nowMs ?? Date.now()))
+      }
+      const candidate = storedUrl.toString()
+      if (candidate.length <= MAX_AVATAR_URL_LENGTH) {
+        parseAccountProfile({ name: 'Avatar', image: candidate })
+        return candidate
+      }
+    }
+
+    throw new IdentraAvatarError(
+      400,
+      'Avatar image cannot be stored in profile format',
+    )
   } finally {
     clearTimeout(timer)
-  }
-
-  if (!response.ok) {
-    throw new IdentraAvatarError(502, 'Avatar endpoint returned an error')
-  }
-
-  const rawContentType = (response.headers.get('content-type') || '')
-    .split(';')[0]!
-    .trim()
-    .toLowerCase()
-  const mime = rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType
-  if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-    throw new IdentraAvatarError(400, 'Unsupported avatar content type')
-  }
-
-  const bytes = await readBoundedBytes(response, MAX_AVATAR_BYTES)
-  if (!hasValidImageMagicBytes(mime, bytes)) {
-    throw new IdentraAvatarError(400, 'Invalid avatar image data')
-  }
-
-  if (INLINE_PROFILE_MIMES.has(mime)) {
-    const dataUri = `data:${mime};base64,${encodeBase64(bytes)}`
-    if (dataUri.length <= MAX_INLINE_DATA_URI_LENGTH) {
-      parseAccountProfile({ name: 'Avatar', image: dataUri })
-      return dataUri
+    if (response && !bodyHandled) {
+      await response.body?.cancel().catch(() => undefined)
     }
   }
-
-  if (parsed.protocol === 'https:') {
-    const storedUrl = new URL(parsed.toString())
-    if (
-      storedUrl.origin === issuer.origin &&
-      storedUrl.pathname.startsWith('/api/v1/avatars/')
-    ) {
-      storedUrl.searchParams.set('v', String(options.nowMs ?? Date.now()))
-    }
-    const candidate = storedUrl.toString()
-    if (candidate.length <= MAX_AVATAR_URL_LENGTH) {
-      parseAccountProfile({ name: 'Avatar', image: candidate })
-      return candidate
-    }
-  }
-
-  throw new IdentraAvatarError(
-    400,
-    'Avatar image cannot be stored in profile format',
-  )
 }

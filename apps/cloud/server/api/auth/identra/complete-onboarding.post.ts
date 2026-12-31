@@ -5,7 +5,9 @@ import {
   getIdentraIdentityLinkByUserId,
   getValidIdentraPendingOnboarding,
   identraSsoRuntimeConfig,
+  invalidateIdentraPendingOnboardingBySubject,
   upsertIdentraIdentityLink,
+  type IdentraIdentityLinkRecord,
 } from '@chronoframe/platform/identra-sso'
 import {
   platformDatabase,
@@ -24,13 +26,56 @@ import {
   verifyOnboardingEmailCode,
 } from '../../../utils/identra'
 import {
+  consumeIdentraPendingOnboardingWithBackupCode,
   getTwoFactorRow,
-  verifyIdentraClaimBackupCode,
+  prepareIdentraClaimBackupCode,
   verifyIdentraClaimTotp,
+  type PreparedClaimBackupCode,
 } from '../../../utils/identra-totp'
 import { siteManagementBody } from '../../../utils/site-management'
 
 type SecondFactorMethod = 'totp' | 'email' | 'backup'
+
+function assertClaimLinksEligible(
+  existingForUser: IdentraIdentityLinkRecord | null,
+  existingForSubject: IdentraIdentityLinkRecord | null,
+  conflictUserId: number,
+  subject: string,
+  onboardingSecurityVersion: number,
+): void {
+  if (existingForUser && existingForUser.subject !== subject) {
+    throw new IdentraRouteError(
+      409,
+      'email_already_bound',
+      'Account is already linked to another identity',
+    )
+  }
+  if (!existingForSubject) return
+  if (existingForSubject.userId !== conflictUserId) {
+    throw new IdentraRouteError(
+      409,
+      'already_bound_other',
+      'Identity is already linked to another account',
+    )
+  }
+  if (existingForSubject.status === 'frozen') {
+    throw new IdentraRouteError(403, 'account_frozen', 'Account is frozen')
+  }
+  if (existingForSubject.status === 'revoked') {
+    throw new IdentraRouteError(
+      403,
+      'account_revoked',
+      'Identity link has been revoked',
+    )
+  }
+  if (existingForSubject.lastSecurityVersion > onboardingSecurityVersion) {
+    throw new IdentraRouteError(
+      410,
+      'onboarding_expired',
+      'Onboarding session has been superseded',
+    )
+  }
+}
 
 export default defineIdentraHandler(async (event) => {
   const config = useRuntimeConfig(event).platform
@@ -108,20 +153,13 @@ export default defineIdentraHandler(async (event) => {
     getIdentraIdentityLinkByUserId(db, onboarding.issuer, conflict.id),
     getIdentraIdentityLinkBySubject(db, onboarding.issuer, onboarding.subject),
   ])
-  if (existingForUser && existingForUser.subject !== onboarding.subject) {
-    throw new IdentraRouteError(
-      409,
-      'email_already_bound',
-      'Account is already linked to another identity',
-    )
-  }
-  if (existingForSubject && existingForSubject.userId !== conflict.id) {
-    throw new IdentraRouteError(
-      409,
-      'already_bound_other',
-      'Identity is already linked to another account',
-    )
-  }
+  assertClaimLinksEligible(
+    existingForUser,
+    existingForSubject,
+    conflict.id,
+    onboarding.subject,
+    onboarding.securityVersion,
+  )
 
   const [tokenAllowed, userAllowed] = await Promise.all([
     checkIdentraRateLimit(
@@ -197,6 +235,7 @@ export default defineIdentraHandler(async (event) => {
   const emailSecondFactorAllowed =
     conflict.hasPassword && conflict.hasEmailTwoFactor
   const requiresSecondFactor = conflict.hasTotp || emailSecondFactorAllowed
+  let preparedBackupCode: PreparedClaimBackupCode | null = null
 
   if (requiresSecondFactor) {
     if (!secondFactorCode) {
@@ -259,60 +298,151 @@ export default defineIdentraHandler(async (event) => {
           'Two-factor verification unavailable',
         )
       }
-      const check =
-        method === 'totp'
-          ? await verifyIdentraClaimTotp(
-              db,
-              tfRow,
-              ctx.secretConfig,
-              secondFactorCode,
-            )
-          : await verifyIdentraClaimBackupCode(
-              db,
-              tfRow,
-              ctx.secretConfig,
-              secondFactorCode,
-            )
-      if (check.locked) {
-        throw new IdentraRouteError(
-          429,
-          'invalid_two_factor_code',
-          'Too many failed verification attempts',
+      if (method === 'totp') {
+        const check = await verifyIdentraClaimTotp(
+          db,
+          tfRow,
+          ctx.secretConfig,
+          secondFactorCode,
         )
-      }
-      if (!check.ok) {
-        throw new IdentraRouteError(
-          400,
-          'invalid_two_factor_code',
-          'Invalid two-factor verification code',
+        if (check.locked) {
+          throw new IdentraRouteError(
+            429,
+            'invalid_two_factor_code',
+            'Too many failed verification attempts',
+          )
+        }
+        if (!check.ok) {
+          throw new IdentraRouteError(
+            400,
+            'invalid_two_factor_code',
+            'Invalid two-factor verification code',
+          )
+        }
+      } else {
+        const prepared = await prepareIdentraClaimBackupCode(
+          db,
+          tfRow,
+          ctx.secretConfig,
+          secondFactorCode,
         )
+        if (!prepared.ok) {
+          if (prepared.locked) {
+            throw new IdentraRouteError(
+              429,
+              'invalid_two_factor_code',
+              'Too many failed verification attempts',
+            )
+          }
+          throw new IdentraRouteError(
+            400,
+            'invalid_two_factor_code',
+            'Invalid two-factor verification code',
+          )
+        }
+        preparedBackupCode = prepared
       }
     }
   }
 
-  // 3. Atomically consume onboarding token, clean up OTPs, create link, and mint session.
-  const consumed = await consumeIdentraPendingOnboarding(db, token)
-  if (!consumed || !consumed.conflictUserId) {
-    throw new IdentraRouteError(
-      410,
-      'onboarding_expired',
-      'Onboarding session has expired',
+  // 3. Re-check link eligibility, atomically consume onboarding token (+ backup code if used),
+  //    invalidate sibling pending claims, conditionally upsert link, and mint session.
+  const [commitForUser, commitForSubject] = await Promise.all([
+    getIdentraIdentityLinkByUserId(db, onboarding.issuer, conflict.id),
+    getIdentraIdentityLinkBySubject(db, onboarding.issuer, onboarding.subject),
+  ])
+  assertClaimLinksEligible(
+    commitForUser,
+    commitForSubject,
+    conflict.id,
+    onboarding.subject,
+    onboarding.securityVersion,
+  )
+
+  let consumed = onboarding
+  if (preparedBackupCode) {
+    const atomicResult = await consumeIdentraPendingOnboardingWithBackupCode(
+      db,
+      {
+        token,
+        issuer: onboarding.issuer,
+        subject: onboarding.subject,
+        conflictUserId: conflict.id,
+        securityVersion: onboarding.securityVersion,
+        backupRowId: preparedBackupCode.rowId,
+        previousBackupCodes: preparedBackupCode.previousBackupCodes,
+        nextBackupCodes: preparedBackupCode.nextBackupCodes,
+      },
     )
+    if (!atomicResult.ok) {
+      const [latestForUser, latestForSubject, stillValid] = await Promise.all([
+        getIdentraIdentityLinkByUserId(db, onboarding.issuer, conflict.id),
+        getIdentraIdentityLinkBySubject(
+          db,
+          onboarding.issuer,
+          onboarding.subject,
+        ),
+        getValidIdentraPendingOnboarding(db, token),
+      ])
+      assertClaimLinksEligible(
+        latestForUser,
+        latestForSubject,
+        conflict.id,
+        onboarding.subject,
+        onboarding.securityVersion,
+      )
+      if (!stillValid) {
+        throw new IdentraRouteError(
+          410,
+          'onboarding_expired',
+          'Onboarding session has expired',
+        )
+      }
+      throw new IdentraRouteError(
+        400,
+        'invalid_two_factor_code',
+        'Invalid two-factor verification code',
+      )
+    }
+  } else {
+    const tokenConsumed = await consumeIdentraPendingOnboarding(db, token)
+    if (!tokenConsumed || !tokenConsumed.conflictUserId) {
+      throw new IdentraRouteError(
+        410,
+        'onboarding_expired',
+        'Onboarding session has expired',
+      )
+    }
+    consumed = tokenConsumed
   }
 
   await clearOnboardingEmailCodes(db, token)
+  await invalidateIdentraPendingOnboardingBySubject(
+    db,
+    consumed.issuer,
+    consumed.subject,
+    { excludeToken: token },
+  )
+
+  const expectedExisting = commitForSubject
+    ? {
+        status: commitForSubject.status,
+        lastSecurityVersion: commitForSubject.lastSecurityVersion,
+      }
+    : null
 
   try {
     await upsertIdentraIdentityLink(db, {
       issuer: consumed.issuer,
       subject: consumed.subject,
-      userId: consumed.conflictUserId,
+      userId: consumed.conflictUserId!,
       externalEmail: consumed.externalEmail,
       externalEmailVerified: consumed.externalEmailVerified,
       externalName: consumed.externalName,
       externalAvatarUrl: consumed.externalAvatarUrl,
       status: 'active',
       lastSecurityVersion: consumed.securityVersion,
+      expectedExisting,
     })
   } catch (error) {
     if (error instanceof IdentraSsoConfigError) {
@@ -330,12 +460,29 @@ export default defineIdentraHandler(async (event) => {
           'Identity is already linked to another account',
         )
       }
+      if (error.code === 'account_frozen') {
+        throw new IdentraRouteError(403, 'account_frozen', 'Account is frozen')
+      }
+      if (error.code === 'account_revoked') {
+        throw new IdentraRouteError(
+          403,
+          'account_revoked',
+          'Identity link has been revoked',
+        )
+      }
+      if (error.code === 'link_state_changed') {
+        throw new IdentraRouteError(
+          410,
+          'onboarding_expired',
+          'Onboarding session has been superseded',
+        )
+      }
     }
     throw error
   }
 
   await mintIdentraPlatformSession(event, auth, db, {
-    userId: consumed.conflictUserId,
+    userId: consumed.conflictUserId!,
     issuer: consumed.issuer,
     subject: consumed.subject,
     identraSid: consumed.identraSid,

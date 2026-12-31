@@ -9,15 +9,11 @@ import {
   type SecurityEventPayload,
 } from '@uniiem/identra/webhooks'
 import { normalizeIdentraIssuerUrl } from '@chronoframe/contracts/identra-sso'
-import type { PlatformD1 } from '@chronoframe/platform'
+import type { D1Statement, PlatformD1 } from '@chronoframe/platform'
 import {
   getIdentraIdentityLinkBySubject,
+  hasIdentraProcessedEvent,
   recordIdentraProcessedEvent,
-  revokeIdentraSessionsBySid,
-  revokeIdentraSessionsBySubject,
-  revokeIdentraSessionsByUserId,
-  updateIdentraIdentityLinkProfile,
-  updateIdentraIdentityLinkStatus,
 } from '@chronoframe/platform/identra-sso'
 
 const textEncoder = new TextEncoder()
@@ -370,6 +366,105 @@ export async function verifyIdentraWebhookWithTestFallback(options: {
   }
 }
 
+function toIsoTimestamp(value?: string | number | Date): string {
+  const date =
+    value === undefined
+      ? new Date()
+      : value instanceof Date
+        ? value
+        : new Date(value)
+  if (Number.isNaN(date.getTime())) {
+    throw new Error('Invalid timestamp value')
+  }
+  return date.toISOString()
+}
+
+function appendRevokeBySubjectStatements(
+  db: PlatformD1,
+  statements: D1Statement[],
+  issuer: string,
+  subject: string,
+): void {
+  if (!subject) return
+  statements.push(
+    db
+      .prepare(
+        'DELETE FROM platform_auth_sessions WHERE id IN (SELECT session_id FROM identra_session_meta WHERE issuer=? AND subject=?)',
+      )
+      .bind(issuer, subject),
+    db
+      .prepare(
+        'DELETE FROM identra_session_meta WHERE issuer=? AND subject=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+      )
+      .bind(issuer, subject),
+  )
+}
+
+function appendRevokeBySidStatements(
+  db: PlatformD1,
+  statements: D1Statement[],
+  issuer: string,
+  identraSid: string,
+  subject: string,
+): void {
+  if (!identraSid) return
+  statements.push(
+    db
+      .prepare(
+        'DELETE FROM platform_auth_sessions WHERE id IN (SELECT session_id FROM identra_session_meta WHERE issuer=? AND identra_sid=? AND subject=?)',
+      )
+      .bind(issuer, identraSid, subject),
+    db
+      .prepare(
+        'DELETE FROM identra_session_meta WHERE issuer=? AND identra_sid=? AND subject=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+      )
+      .bind(issuer, identraSid, subject),
+  )
+}
+
+function appendRevokeByUserIdStatements(
+  db: PlatformD1,
+  statements: D1Statement[],
+  userId: number,
+): void {
+  statements.push(
+    db
+      .prepare('DELETE FROM platform_auth_sessions WHERE user_id=?')
+      .bind(userId),
+    db.prepare(
+      'DELETE FROM identra_session_meta WHERE NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+    ),
+  )
+}
+
+function appendInvalidatePendingOnboardingStatements(
+  db: PlatformD1,
+  statements: D1Statement[],
+  issuer: string,
+  subject: string,
+  nowIso: string,
+  identraSid?: string | null,
+): void {
+  if (!subject) return
+  if (identraSid) {
+    statements.push(
+      db
+        .prepare(
+          'UPDATE identra_pending_onboarding SET consumed_at=? WHERE issuer=? AND subject=? AND identra_sid=? AND consumed_at IS NULL',
+        )
+        .bind(nowIso, issuer, subject, identraSid),
+    )
+    return
+  }
+  statements.push(
+    db
+      .prepare(
+        'UPDATE identra_pending_onboarding SET consumed_at=? WHERE issuer=? AND subject=? AND consumed_at IS NULL',
+      )
+      .bind(nowIso, issuer, subject),
+  )
+}
+
 export async function applyIdentraWebhookResult(
   db: PlatformD1,
   issuer: string,
@@ -381,12 +476,13 @@ export async function applyIdentraWebhookResult(
   deduplicated?: boolean
   ignoredStale?: boolean
 }> {
+  const now = toIsoTimestamp(nowIso)
   if (verified.kind === 'webhook_test') {
     const { inserted } = await recordIdentraProcessedEvent(db, {
       eventId: `wh:${verified.jti}`,
       eventType: 'webhook.test',
       issuer,
-      processedAt: nowIso,
+      processedAt: now,
     })
     return {
       ok: true,
@@ -396,13 +492,8 @@ export async function applyIdentraWebhookResult(
   }
 
   const event = verified.event
-  const { inserted } = await recordIdentraProcessedEvent(db, {
-    eventId: `wh:${event.jti}`,
-    eventType: event.type,
-    issuer,
-    processedAt: nowIso,
-  })
-  if (!inserted) {
+  const eventId = `wh:${event.jti}`
+  if (await hasIdentraProcessedEvent(db, eventId)) {
     return {
       ok: true,
       deduplicated: true,
@@ -416,6 +507,19 @@ export async function applyIdentraWebhookResult(
     link?.lastSecurityVersion ?? null,
   )
   if (decision.action === 'ignore_stale') {
+    const { inserted } = await recordIdentraProcessedEvent(db, {
+      eventId,
+      eventType: event.type,
+      issuer,
+      processedAt: now,
+    })
+    if (!inserted) {
+      return {
+        ok: true,
+        deduplicated: true,
+        eventType: event.type,
+      }
+    }
     return {
       ok: true,
       ignoredStale: true,
@@ -423,101 +527,236 @@ export async function applyIdentraWebhookResult(
     }
   }
 
+  const nextSecurityVersion = Math.max(
+    0,
+    Math.trunc(decision.nextSecurityVersion),
+  )
+  const statements: D1Statement[] = []
+
+  // Order within the atomic D1 transaction:
+  // 1. Link status/securityVersion update FIRST (so concurrent mintIdentraPlatformSession
+  //    sees the frozen/revoked link after session insert or has its session revoked below),
+  // 2. Pending onboarding invalidation (including events received before a link exists),
+  // 3. Session revocations,
+  // 4. Processed-event completion marker LAST (so any error rolls back the entire batch
+  //    and leaves the event retryable on redelivery).
   switch (event.type) {
     case 'session.revoked': {
+      appendInvalidatePendingOnboardingStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        now,
+        event.sid ?? null,
+      )
       if (event.sid) {
-        await revokeIdentraSessionsBySid(db, issuer, event.sid, event.sub)
+        appendRevokeBySidStatements(
+          db,
+          statements,
+          issuer,
+          event.sid,
+          event.sub,
+        )
       } else {
-        await revokeIdentraSessionsBySubject(db, issuer, event.sub)
+        appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
       }
       break
     }
     case 'grant.revoked': {
-      await revokeIdentraSessionsBySubject(db, issuer, event.sub)
       if (link) {
-        await updateIdentraIdentityLinkStatus(db, {
-          issuer,
-          subject: event.sub,
-          status: 'revoked',
-          securityVersion: decision.nextSecurityVersion,
-          nowIso,
-        })
+        statements.push(
+          db
+            .prepare(
+              `UPDATE identra_identity_links
+               SET status='revoked',
+                   last_security_version=MAX(last_security_version,?),
+                   updated_at=?
+               WHERE issuer=? AND subject=?`,
+            )
+            .bind(nextSecurityVersion, now, issuer, event.sub),
+        )
       }
+      appendInvalidatePendingOnboardingStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        now,
+      )
+      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
       break
     }
     case 'user.sessions_revoked': {
-      await revokeIdentraSessionsBySubject(db, issuer, event.sub)
       if (link) {
-        await revokeIdentraSessionsByUserId(db, link.userId)
-        await updateIdentraIdentityLinkProfile(db, {
-          issuer,
-          subject: event.sub,
-          lastSecurityVersion: decision.nextSecurityVersion,
-          nowIso,
-        })
+        statements.push(
+          db
+            .prepare(
+              `UPDATE identra_identity_links
+               SET last_security_version=MAX(last_security_version,?),
+                   updated_at=?
+               WHERE issuer=? AND subject=? AND last_security_version<?`,
+            )
+            .bind(
+              nextSecurityVersion,
+              now,
+              issuer,
+              event.sub,
+              nextSecurityVersion,
+            ),
+        )
+      }
+      appendInvalidatePendingOnboardingStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        now,
+      )
+      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
+      if (link) {
+        appendRevokeByUserIdStatements(db, statements, link.userId)
       }
       break
     }
     case 'user.frozen': {
-      await revokeIdentraSessionsBySubject(db, issuer, event.sub)
       if (link) {
-        await revokeIdentraSessionsByUserId(db, link.userId)
-        await updateIdentraIdentityLinkStatus(db, {
-          issuer,
-          subject: event.sub,
-          status: 'frozen',
-          securityVersion: decision.nextSecurityVersion,
-          nowIso,
-        })
+        statements.push(
+          db
+            .prepare(
+              `UPDATE identra_identity_links
+               SET status='frozen',
+                   last_security_version=MAX(last_security_version,?),
+                   updated_at=?
+               WHERE issuer=? AND subject=? AND last_security_version<?`,
+            )
+            .bind(
+              nextSecurityVersion,
+              now,
+              issuer,
+              event.sub,
+              nextSecurityVersion,
+            ),
+        )
+      }
+      appendInvalidatePendingOnboardingStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        now,
+      )
+      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
+      if (link) {
+        appendRevokeByUserIdStatements(db, statements, link.userId)
       }
       break
     }
     case 'user.unfrozen': {
       if (link) {
         if (link.status === 'frozen') {
-          await updateIdentraIdentityLinkStatus(db, {
-            issuer,
-            subject: event.sub,
-            status: 'active',
-            securityVersion: decision.nextSecurityVersion,
-            nowIso,
-          })
+          statements.push(
+            db
+              .prepare(
+                `UPDATE identra_identity_links
+                 SET status='active',
+                     last_security_version=MAX(last_security_version,?),
+                     updated_at=?
+                 WHERE issuer=? AND subject=?
+                   AND status='frozen' AND last_security_version=?`,
+              )
+              .bind(
+                nextSecurityVersion,
+                now,
+                issuer,
+                event.sub,
+                link.lastSecurityVersion,
+              ),
+          )
         } else {
-          await updateIdentraIdentityLinkProfile(db, {
-            issuer,
-            subject: event.sub,
-            lastSecurityVersion: decision.nextSecurityVersion,
-            nowIso,
-          })
+          statements.push(
+            db
+              .prepare(
+                `UPDATE identra_identity_links
+                 SET last_security_version=MAX(last_security_version,?),
+                     updated_at=?
+                 WHERE issuer=? AND subject=? AND last_security_version<?`,
+              )
+              .bind(
+                nextSecurityVersion,
+                now,
+                issuer,
+                event.sub,
+                nextSecurityVersion,
+              ),
+          )
         }
       }
       break
     }
     case 'user.deletion_requested': {
-      await revokeIdentraSessionsBySubject(db, issuer, event.sub)
       if (link) {
-        await revokeIdentraSessionsByUserId(db, link.userId)
-        await updateIdentraIdentityLinkStatus(db, {
-          issuer,
-          subject: event.sub,
-          status: 'frozen',
-          securityVersion: decision.nextSecurityVersion,
-          nowIso,
-        })
+        statements.push(
+          db
+            .prepare(
+              `UPDATE identra_identity_links
+               SET status='frozen',
+                   last_security_version=MAX(last_security_version,?),
+                   updated_at=?
+               WHERE issuer=? AND subject=? AND last_security_version<?`,
+            )
+            .bind(
+              nextSecurityVersion,
+              now,
+              issuer,
+              event.sub,
+              nextSecurityVersion,
+            ),
+        )
+      }
+      appendInvalidatePendingOnboardingStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        now,
+      )
+      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
+      if (link) {
+        appendRevokeByUserIdStatements(db, statements, link.userId)
       }
       break
     }
     case 'user.deleted': {
-      await revokeIdentraSessionsBySubject(db, issuer, event.sub)
       if (link) {
-        await revokeIdentraSessionsByUserId(db, link.userId)
-        await updateIdentraIdentityLinkStatus(db, {
-          issuer,
-          subject: event.sub,
-          status: 'revoked',
-          securityVersion: decision.nextSecurityVersion,
-          nowIso,
-        })
+        statements.push(
+          db
+            .prepare(
+              `UPDATE identra_identity_links
+               SET status='revoked',
+                   last_security_version=MAX(last_security_version,?),
+                   updated_at=?
+               WHERE issuer=? AND subject=? AND last_security_version<?`,
+            )
+            .bind(
+              nextSecurityVersion,
+              now,
+              issuer,
+              event.sub,
+              nextSecurityVersion,
+            ),
+        )
+      }
+      appendInvalidatePendingOnboardingStatements(
+        db,
+        statements,
+        issuer,
+        event.sub,
+        now,
+      )
+      appendRevokeBySubjectStatements(db, statements, issuer, event.sub)
+      if (link) {
+        appendRevokeByUserIdStatements(db, statements, link.userId)
       }
       break
     }
@@ -531,19 +770,56 @@ export async function applyIdentraWebhookResult(
           typeof event.data?.emailVerified === 'boolean'
             ? event.data.emailVerified
             : undefined
-        await updateIdentraIdentityLinkProfile(db, {
-          issuer,
-          subject: event.sub,
-          ...(nextEmail !== undefined ? { externalEmail: nextEmail } : {}),
-          ...(nextEmailVerified !== undefined
-            ? { externalEmailVerified: nextEmailVerified }
-            : {}),
-          lastSecurityVersion: decision.nextSecurityVersion,
-          nowIso,
-        })
+        statements.push(
+          db
+            .prepare(
+              `UPDATE identra_identity_links
+               SET external_email=CASE WHEN ?=1 THEN ? ELSE external_email END,
+                   external_email_verified=CASE WHEN ?=1 THEN ? ELSE external_email_verified END,
+                   last_security_version=MAX(last_security_version,?),
+                   updated_at=?
+               WHERE issuer=? AND subject=? AND last_security_version<?`,
+            )
+            .bind(
+              nextEmail !== undefined ? 1 : 0,
+              nextEmail ?? null,
+              nextEmailVerified !== undefined ? 1 : 0,
+              nextEmailVerified ? 1 : 0,
+              nextSecurityVersion,
+              now,
+              issuer,
+              event.sub,
+              nextSecurityVersion,
+            ),
+        )
       }
       break
     }
+  }
+
+  statements.push(
+    db
+      .prepare(
+        'INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at) VALUES(?,?,?,?)',
+      )
+      .bind(eventId, event.type, issuer, now),
+  )
+
+  try {
+    await db.batch(statements)
+  } catch (error) {
+    try {
+      if (await hasIdentraProcessedEvent(db, eventId)) {
+        return {
+          ok: true,
+          deduplicated: true,
+          eventType: event.type,
+        }
+      }
+    } catch {
+      // Fall through to rethrow the original batch failure for 503 retry.
+    }
+    throw error
   }
 
   return { ok: true, eventType: event.type }

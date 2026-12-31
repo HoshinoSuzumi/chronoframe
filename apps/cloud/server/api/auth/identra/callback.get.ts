@@ -16,7 +16,12 @@ import {
   updateIdentraIdentityLinkProfile,
   upsertIdentraIdentityLink,
 } from '@chronoframe/platform/identra-sso'
-import { defineEventHandler, sendRedirect, setResponseHeader } from 'h3'
+import {
+  defineEventHandler,
+  getCookie,
+  sendRedirect,
+  setResponseHeader,
+} from 'h3'
 import {
   platformDatabase,
   platformPortalOrigin,
@@ -25,8 +30,11 @@ import {
 } from '../../../../../shared/platform/runtime'
 import { cloudAccount } from '../../../utils/cloud-account'
 import {
+  IDENTRA_TX_BINDING_COOKIE,
   IdentraRouteError,
   appendQueryBeforeHash,
+  buildIdentraSigninErrorRedirect,
+  clearIdentraTxBindingCookie,
   createIdentraPlatformUser,
   getIdentraClient,
   loadIdentraConflictUserState,
@@ -34,6 +42,7 @@ import {
   resolveIdentraAllowInsecure,
   resolveIdentraEncryptionSecret,
   sanitizeIdentraReturnTo,
+  verifyIdentraTxBinding,
 } from '../../../utils/identra'
 
 const ONBOARDING_TTL_MS = 15 * 60_000
@@ -48,10 +57,22 @@ function mapCallbackErrorCode(error: unknown): IdentraErrorCode {
     if (error.code === 'TRANSACTION_EXPIRED') return 'transaction_expired'
     return 'callback_failed'
   }
+  if (error instanceof IdentraSsoConfigError) {
+    if (
+      error.code === 'account_frozen' ||
+      error.code === 'account_revoked' ||
+      error.code === 'already_bound_other' ||
+      error.code === 'already_linked'
+    ) {
+      return error.code
+    }
+  }
   if (error instanceof IdentraRouteError) {
     if (
       error.code === 'account_suspended' ||
-      error.code === 'account_deleted'
+      error.code === 'account_deleted' ||
+      error.code === 'account_frozen' ||
+      error.code === 'account_revoked'
     ) {
       return error.code
     }
@@ -79,8 +100,22 @@ export default defineEventHandler(async (event) => {
     return sendRedirect(event, '/signin?identra_error=invalid_request', 302)
   }
 
+  const txBindingSecret = config.secret?.trim() || encryptionSecret
+  const binding = await verifyIdentraTxBinding(
+    txBindingSecret,
+    getCookie(event, IDENTRA_TX_BINDING_COOKIE),
+    state,
+  )
+  if (binding.status !== 'valid') {
+    if (binding.status === 'invalid') {
+      clearIdentraTxBindingCookie(event)
+    }
+    return sendRedirect(event, '/signin?identra_error=invalid_request', 302)
+  }
+  clearIdentraTxBindingCookie(event)
+
   const tx = await consumeIdentraAuthTx(db, state)
-  if (!tx) {
+  if (!tx || tx.purpose !== binding.purpose) {
     return sendRedirect(event, '/signin?identra_error=transaction_expired', 302)
   }
 
@@ -100,7 +135,7 @@ export default defineEventHandler(async (event) => {
         )
       : sendRedirect(
           event,
-          `/signin?identra_error=${encodeURIComponent(code)}`,
+          buildIdentraSigninErrorRedirect(code, returnTo),
           302,
         )
 
@@ -213,6 +248,12 @@ export default defineEventHandler(async (event) => {
         externalAvatarUrl,
         status: 'active',
         lastSecurityVersion: securityVersion,
+        expectedExisting: existingBySub
+          ? {
+              status: existingBySub.status,
+              lastSecurityVersion: existingBySub.lastSecurityVersion,
+            }
+          : null,
       })
     } catch (error) {
       if (error instanceof IdentraSsoConfigError) {
@@ -221,6 +262,12 @@ export default defineEventHandler(async (event) => {
         }
         if (error.code === 'already_linked') {
           return redirectError('already_linked')
+        }
+        if (error.code === 'account_frozen') {
+          return redirectError('account_frozen')
+        }
+        if (error.code === 'account_revoked') {
+          return redirectError('account_revoked')
         }
       }
       return redirectError('callback_failed')
@@ -385,6 +432,7 @@ export default defineEventHandler(async (event) => {
       externalAvatarUrl,
       status: 'active',
       lastSecurityVersion: securityVersion,
+      expectedExisting: null,
     })
     await mintIdentraPlatformSession(event, await cloudAccount(event), db, {
       userId: createdUser.id,

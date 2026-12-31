@@ -16,9 +16,10 @@ export default defineNuxtRouteMiddleware(async (to) => {
     ).catch(() => null)
     if (session?.authenticated)
       return navigateTo('/workspace', { redirectCode: 302 })
-    // Prevent an immediate auto-login bounce back to Uniiem ID after RP-Initiated Logout lands on /.
+    // Suppress immediate primary-SSO auto-redirect on unauthenticated / visits
+    // (including RP-Initiated Logout returns) without marking first visits as signed out.
     return navigateTo(
-      { path: '/signin', query: { logged_out: '1' } },
+      { path: '/signin', query: { sso: 'manual' } },
       { redirectCode: 302 },
     )
   }

@@ -6,13 +6,16 @@ import {
 import {
   identraSecretCipher,
   identraSsoEndpoints,
+  isIdentraAuthTxPurpose,
   isIdentraErrorCode,
   shouldAllowInsecureIdentraRequests,
   trimTrailingSlashes,
+  type IdentraAuthTxPurpose,
   type IdentraErrorCode,
 } from '@chronoframe/contracts/identra-sso'
 import type { PlatformD1 } from '@chronoframe/platform'
 import {
+  getIdentraIdentityLinkBySubject,
   insertIdentraSessionMeta,
   type IdentraSsoRuntimeConfig,
 } from '@chronoframe/platform/identra-sso'
@@ -62,6 +65,9 @@ const MAX_CLIENT_CACHE_ENTRIES = 8
 const ONBOARDING_OTP_TTL_MS = 10 * 60_000
 const ONBOARDING_OTP_MAX_ATTEMPTS = 5
 const DEFAULT_CLOCK_TOLERANCE_SECONDS = 60
+
+export const IDENTRA_TX_BINDING_COOKIE = '__Host-chronoframe-identra-tx'
+const MAX_TX_BINDING_COOKIE_LENGTH = 512
 
 const textEncoder = new TextEncoder()
 
@@ -394,6 +400,117 @@ export function appendQueryBeforeHash(
   }
 }
 
+/**
+ * Builds a `/signin?identra_error=...` redirect URL that preserves a sanitized
+ * non-default `returnTo` destination as the encoded `next` query parameter.
+ */
+export function buildIdentraSigninErrorRedirect(
+  code: IdentraErrorCode,
+  sanitizedReturnTo?: string | null,
+): string {
+  const params = new URLSearchParams()
+  params.set('identra_error', code)
+  if (
+    sanitizedReturnTo &&
+    sanitizedReturnTo.startsWith('/') &&
+    !sanitizedReturnTo.startsWith('//') &&
+    sanitizedReturnTo !== '/workspace'
+  ) {
+    params.set('next', sanitizedReturnTo)
+  }
+  return `/signin?${params.toString()}`
+}
+
+export async function signIdentraTxBinding(
+  secret: string,
+  state: string,
+  purpose: IdentraAuthTxPurpose,
+): Promise<string> {
+  const cryptoHelper = await createEmailCodeCrypto(secret)
+  const mac = await cryptoHelper.mac(['identra-tx-bind', 'v1', purpose, state])
+  return `${purpose}.${state}.${mac}`
+}
+
+export type IdentraTxBindingVerification =
+  | { status: 'valid'; purpose: IdentraAuthTxPurpose }
+  | { status: 'missing' }
+  | { status: 'mismatch' }
+  | { status: 'invalid' }
+
+export async function verifyIdentraTxBinding(
+  secret: string,
+  rawCookie: string | undefined,
+  expectedState: string,
+): Promise<IdentraTxBindingVerification> {
+  if (!rawCookie) return { status: 'missing' }
+  if (rawCookie.length > MAX_TX_BINDING_COOKIE_LENGTH || !expectedState) {
+    return { status: 'invalid' }
+  }
+  const firstDot = rawCookie.indexOf('.')
+  const lastDot = rawCookie.lastIndexOf('.')
+  if (
+    firstDot <= 0 ||
+    lastDot <= firstDot + 1 ||
+    lastDot >= rawCookie.length - 1
+  ) {
+    return { status: 'invalid' }
+  }
+  const purpose = rawCookie.slice(0, firstDot)
+  const cookieState = rawCookie.slice(firstDot + 1, lastDot)
+  const macHex = rawCookie.slice(lastDot + 1)
+  if (!isIdentraAuthTxPurpose(purpose) || !/^[0-9a-f]{64}$/.test(macHex)) {
+    return { status: 'invalid' }
+  }
+  let expectedMac: string
+  try {
+    const cryptoHelper = await createEmailCodeCrypto(secret)
+    expectedMac = await cryptoHelper.mac([
+      'identra-tx-bind',
+      'v1',
+      purpose,
+      cookieState,
+    ])
+  } catch {
+    return { status: 'invalid' }
+  }
+  if (!constantTimeEqualStrings(macHex, expectedMac)) {
+    return { status: 'invalid' }
+  }
+  if (!constantTimeEqualStrings(cookieState, expectedState)) {
+    return { status: 'mismatch' }
+  }
+  return { status: 'valid', purpose }
+}
+
+export async function setIdentraTxBindingCookie(
+  event: H3Event,
+  secret: string,
+  input: {
+    state: string
+    purpose: IdentraAuthTxPurpose
+    maxAgeSeconds: number
+  },
+): Promise<void> {
+  const value = await signIdentraTxBinding(secret, input.state, input.purpose)
+  setCookie(event, IDENTRA_TX_BINDING_COOKIE, value, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: Math.max(1, Math.trunc(input.maxAgeSeconds)),
+  })
+}
+
+export function clearIdentraTxBindingCookie(event: H3Event): void {
+  setCookie(event, IDENTRA_TX_BINDING_COOKIE, '', {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  })
+}
+
 function sanitizeDisplayName(
   rawName: string | null | undefined,
   email: string,
@@ -533,6 +650,20 @@ export async function mintIdentraPlatformSession(
     idTokenHintEnc = await cipher.encrypt(input.idTokenHint)
   }
 
+  const cleanupMintedSession = async () => {
+    const sessionId = Number(createdSession.id)
+    await db
+      .batch([
+        db
+          .prepare('DELETE FROM platform_auth_sessions WHERE id=?')
+          .bind(sessionId),
+        db
+          .prepare('DELETE FROM identra_session_meta WHERE session_id=?')
+          .bind(sessionId),
+      ])
+      .catch(() => undefined)
+  }
+
   try {
     await insertIdentraSessionMeta(db, {
       sessionId: createdSession.id,
@@ -546,12 +677,32 @@ export async function mintIdentraPlatformSession(
       idTokenHintEnc,
     })
   } catch (error) {
-    await db
-      .prepare('DELETE FROM platform_auth_sessions WHERE id=?')
-      .bind(Number(createdSession.id))
-      .run()
-      .catch(() => undefined)
+    await cleanupMintedSession()
     throw error
+  }
+
+  // Re-check the identity link AFTER inserting session + meta (paired with
+  // status-before-revocation writes in webhook/reconcile) so a concurrent freeze
+  // or revocation cannot leave a usable authenticated session behind.
+  const activeLink = await getIdentraIdentityLinkBySubject(
+    db,
+    input.issuer,
+    input.subject,
+  )
+  if (
+    !activeLink ||
+    activeLink.userId !== input.userId ||
+    activeLink.status !== 'active'
+  ) {
+    await cleanupMintedSession()
+    if (activeLink?.status === 'frozen') {
+      throw new IdentraRouteError(403, 'account_frozen', 'Account is frozen')
+    }
+    throw new IdentraRouteError(
+      403,
+      'account_revoked',
+      'Account link is no longer active',
+    )
   }
 
   const cookieName = ctx.authCookies.sessionToken.name

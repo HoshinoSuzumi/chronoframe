@@ -766,6 +766,30 @@ export async function saveIdentraSsoConfig(
 /**
  * Live connectivity probe via `@uniiem/identra/oidc` discovery + JWKS ES256 key verification.
  */
+async function isUsableEs256PublicJwk(item: unknown): Promise<boolean> {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+  const jwk = item as Record<string, unknown>
+  const useOk = jwk.use === undefined || jwk.use === 'sig'
+  const ktyOk = jwk.kty === 'EC'
+  const crvOk = jwk.crv === 'P-256'
+  const algOk = jwk.alg === undefined || jwk.alg === 'ES256'
+  if (!useOk || !ktyOk || !crvOk || !algOk || jwk.d !== undefined) {
+    return false
+  }
+  try {
+    await crypto.subtle.importKey(
+      'jwk',
+      jwk as JsonWebKey,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function testIdentraSsoConnection(
   input: TestIdentraSsoConnectionInput,
   opts?: TestIdentraSsoConnectionOptions,
@@ -951,15 +975,10 @@ export async function testIdentraSsoConnection(
         backchannelLogoutSupported,
       })
     }
-    const es256KeyCount = payload.keys.filter((item) => {
-      if (!item || typeof item !== 'object') return false
-      const jwk = item as Record<string, unknown>
-      const useOk = jwk.use === undefined || jwk.use === 'sig'
-      const ktyOk = jwk.kty === 'EC'
-      const crvOk = jwk.crv === 'P-256'
-      const algOk = jwk.alg === undefined || jwk.alg === 'ES256'
-      return useOk && ktyOk && crvOk && algOk
-    }).length
+    const usableEs256Keys = await Promise.all(
+      payload.keys.map((item) => isUsableEs256PublicJwk(item)),
+    )
+    const es256KeyCount = usableEs256Keys.filter(Boolean).length
     if (es256KeyCount < 1) {
       return emptyResult('No ES256 signing key found in JWKS', {
         issuer: discoveredIssuer,
@@ -1116,8 +1135,10 @@ export async function listIdentraLinksForReconciliation(
 }
 
 /**
- * Inserts or reactivates a link for `(issuer, subject, userId)`.
- * Never reassigns an existing `(issuer, subject)` owned by a different user.
+ * Inserts or conditionally updates a link for `(issuer, subject, userId)`.
+ * Never reassigns an existing `(issuer, subject)` owned by a different user,
+ * and never overwrites a concurrently changed, frozen, or revoked link unless
+ * the caller explicitly matches the observed pre-existing `(status, lastSecurityVersion)`.
  */
 export async function upsertIdentraIdentityLink(
   db: PlatformD1,
@@ -1132,6 +1153,10 @@ export async function upsertIdentraIdentityLink(
     externalAvatarUrl?: string | null
     status?: IdentraLinkStatus
     lastSecurityVersion?: number
+    expectedExisting?: null | {
+      status: IdentraLinkStatus
+      lastSecurityVersion: number
+    }
     nowIso?: string | number | Date
   },
 ): Promise<IdentraIdentityLinkRecord> {
@@ -1144,39 +1169,111 @@ export async function upsertIdentraIdentityLink(
   )
   let row: IdentityLinkRow | null
   try {
-    row = await db
-      .prepare(
-        `INSERT INTO identra_identity_links (
-          id,issuer,subject,user_id,external_email,external_email_verified,
-          external_name,external_avatar_url,status,last_security_version,
-          linked_at,updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(issuer,subject) DO UPDATE SET
-          external_email=excluded.external_email,
-          external_email_verified=excluded.external_email_verified,
-          external_name=excluded.external_name,
-          external_avatar_url=excluded.external_avatar_url,
-          status=excluded.status,
-          last_security_version=MAX(identra_identity_links.last_security_version,excluded.last_security_version),
-          updated_at=excluded.updated_at
-        WHERE identra_identity_links.user_id=excluded.user_id
-        RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
+    if (input.expectedExisting === null) {
+      row = await db
+        .prepare(
+          `INSERT INTO identra_identity_links (
+            id,issuer,subject,user_id,external_email,external_email_verified,
+            external_name,external_avatar_url,status,last_security_version,
+            linked_at,updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(issuer,subject) DO NOTHING
+          RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
+        )
+        .bind(
+          id,
+          input.issuer,
+          input.subject,
+          input.userId,
+          input.externalEmail ?? null,
+          input.externalEmailVerified ? 1 : 0,
+          input.externalName ?? null,
+          input.externalAvatarUrl ?? null,
+          status,
+          securityVersion,
+          now,
+          now,
+        )
+        .first<IdentityLinkRow>()
+    } else if (input.expectedExisting !== undefined) {
+      const expectedVersion = Math.max(
+        0,
+        Math.trunc(input.expectedExisting.lastSecurityVersion),
       )
-      .bind(
-        id,
-        input.issuer,
-        input.subject,
-        input.userId,
-        input.externalEmail ?? null,
-        input.externalEmailVerified ? 1 : 0,
-        input.externalName ?? null,
-        input.externalAvatarUrl ?? null,
-        status,
-        securityVersion,
-        now,
-        now,
-      )
-      .first<IdentityLinkRow>()
+      row = await db
+        .prepare(
+          `INSERT INTO identra_identity_links (
+            id,issuer,subject,user_id,external_email,external_email_verified,
+            external_name,external_avatar_url,status,last_security_version,
+            linked_at,updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(issuer,subject) DO UPDATE SET
+            external_email=excluded.external_email,
+            external_email_verified=excluded.external_email_verified,
+            external_name=excluded.external_name,
+            external_avatar_url=excluded.external_avatar_url,
+            status=excluded.status,
+            last_security_version=MAX(identra_identity_links.last_security_version,excluded.last_security_version),
+            updated_at=excluded.updated_at
+          WHERE identra_identity_links.user_id=excluded.user_id
+            AND identra_identity_links.status=?
+            AND identra_identity_links.last_security_version=?
+          RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
+        )
+        .bind(
+          id,
+          input.issuer,
+          input.subject,
+          input.userId,
+          input.externalEmail ?? null,
+          input.externalEmailVerified ? 1 : 0,
+          input.externalName ?? null,
+          input.externalAvatarUrl ?? null,
+          status,
+          securityVersion,
+          now,
+          now,
+          input.expectedExisting.status,
+          expectedVersion,
+        )
+        .first<IdentityLinkRow>()
+    } else {
+      row = await db
+        .prepare(
+          `INSERT INTO identra_identity_links (
+            id,issuer,subject,user_id,external_email,external_email_verified,
+            external_name,external_avatar_url,status,last_security_version,
+            linked_at,updated_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(issuer,subject) DO UPDATE SET
+            external_email=excluded.external_email,
+            external_email_verified=excluded.external_email_verified,
+            external_name=excluded.external_name,
+            external_avatar_url=excluded.external_avatar_url,
+            status=excluded.status,
+            last_security_version=MAX(identra_identity_links.last_security_version,excluded.last_security_version),
+            updated_at=excluded.updated_at
+          WHERE identra_identity_links.user_id=excluded.user_id
+            AND identra_identity_links.status='active'
+            AND identra_identity_links.last_security_version<=excluded.last_security_version
+          RETURNING id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at`,
+        )
+        .bind(
+          id,
+          input.issuer,
+          input.subject,
+          input.userId,
+          input.externalEmail ?? null,
+          input.externalEmailVerified ? 1 : 0,
+          input.externalName ?? null,
+          input.externalAvatarUrl ?? null,
+          status,
+          securityVersion,
+          now,
+          now,
+        )
+        .first<IdentityLinkRow>()
+    }
   } catch (error) {
     const existingForUser = await getIdentraIdentityLinkByUserId(
       db,
@@ -1193,10 +1290,36 @@ export async function upsertIdentraIdentityLink(
     throw error
   }
   if (!row) {
+    const current = await getIdentraIdentityLinkBySubject(
+      db,
+      input.issuer,
+      input.subject,
+    )
+    if (current && current.userId !== input.userId) {
+      throw new IdentraSsoConfigError(
+        409,
+        'Uniiem ID is already linked to another account',
+        'already_bound_other',
+      )
+    }
+    if (current?.status === 'frozen') {
+      throw new IdentraSsoConfigError(
+        403,
+        'Uniiem ID link is frozen',
+        'account_frozen',
+      )
+    }
+    if (current?.status === 'revoked') {
+      throw new IdentraSsoConfigError(
+        403,
+        'Uniiem ID link is revoked',
+        'account_revoked',
+      )
+    }
     throw new IdentraSsoConfigError(
       409,
-      'Uniiem ID is already linked to another account',
-      'already_bound_other',
+      'Uniiem ID link state changed concurrently',
+      'link_state_changed',
     )
   }
   return mapIdentityLinkRow(row)
@@ -1257,6 +1380,9 @@ export async function updateIdentraIdentityLinkStatus(
     subject: string
     status: IdentraLinkStatus
     securityVersion?: number
+    expectedStatus?: IdentraLinkStatus
+    expectedSecurityVersion?: number
+    maxCurrentSecurityVersion?: number
     nowIso?: string | number | Date
   },
 ): Promise<boolean> {
@@ -1265,13 +1391,25 @@ export async function updateIdentraIdentityLinkStatus(
     input.securityVersion !== undefined
       ? Math.max(0, Math.trunc(input.securityVersion))
       : null
+  const expectedStatus = input.expectedStatus ?? null
+  const expectedSecurityVersion =
+    input.expectedSecurityVersion !== undefined
+      ? Math.max(0, Math.trunc(input.expectedSecurityVersion))
+      : null
+  const maxCurrentSecurityVersion =
+    input.maxCurrentSecurityVersion !== undefined
+      ? Math.max(0, Math.trunc(input.maxCurrentSecurityVersion))
+      : null
   const result = await db
     .prepare(
       `UPDATE identra_identity_links
        SET status=?,
            last_security_version=CASE WHEN ? IS NULL THEN last_security_version ELSE MAX(last_security_version,?) END,
            updated_at=?
-       WHERE issuer=? AND subject=?`,
+       WHERE issuer=? AND subject=?
+         AND (? IS NULL OR status=?)
+         AND (? IS NULL OR last_security_version=?)
+         AND (? IS NULL OR last_security_version<=?)`,
     )
     .bind(
       input.status,
@@ -1280,6 +1418,12 @@ export async function updateIdentraIdentityLinkStatus(
       now,
       input.issuer,
       input.subject,
+      expectedStatus,
+      expectedStatus,
+      expectedSecurityVersion,
+      expectedSecurityVersion,
+      maxCurrentSecurityVersion,
+      maxCurrentSecurityVersion,
     )
     .run()
   return result.meta.changes > 0
@@ -1617,6 +1761,47 @@ export async function consumeIdentraPendingOnboarding(
     .bind(now, token, now)
     .first<PendingOnboardingRow>()
   return row ? mapPendingOnboardingRow(row) : null
+}
+
+/** Invalidates active pending onboarding rows for `(issuer, subject)` (optionally scoped by sid, creation cutoff, or excluding a token). */
+export async function invalidateIdentraPendingOnboardingBySubject(
+  db: PlatformD1,
+  issuer: string,
+  subject: string,
+  options?: {
+    identraSid?: string | null
+    createdBeforeIso?: string | null
+    excludeToken?: string | null
+    nowIso?: string | number | Date
+  },
+): Promise<number> {
+  if (!issuer || !subject) return 0
+  const now = toIsoString(options?.nowIso)
+  const identraSid = options?.identraSid ?? null
+  const createdBeforeIso = options?.createdBeforeIso ?? null
+  const excludeToken = options?.excludeToken ?? null
+  const result = await db
+    .prepare(
+      `UPDATE identra_pending_onboarding
+       SET consumed_at=?
+       WHERE issuer=? AND subject=? AND consumed_at IS NULL
+         AND (? IS NULL OR identra_sid=?)
+         AND (? IS NULL OR created_at<?)
+         AND (? IS NULL OR token<>?)`,
+    )
+    .bind(
+      now,
+      issuer,
+      subject,
+      identraSid,
+      identraSid,
+      createdBeforeIso,
+      createdBeforeIso,
+      excludeToken,
+      excludeToken,
+    )
+    .run()
+  return result.meta.changes
 }
 
 /* -------------------------------------------------------------------------- */

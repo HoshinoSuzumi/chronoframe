@@ -95,7 +95,13 @@ const availableSecondFactors = computed<SecondFactorMethod[]>(() => {
 
 const canSubmit = computed(() => {
   const current = info.value
-  if (!current || submitting.value) return false
+  if (
+    !current ||
+    submitting.value ||
+    sendingClaimCode.value ||
+    sendingSecondCode.value
+  )
+    return false
   if (current.hasPassword) {
     if (!password.value) return false
   } else if (!/^[0-9]{6}$/.test(emailCode.value)) {
@@ -269,13 +275,14 @@ async function sendOnboardingCode(purpose: 'claim_email' | 'email_2fa') {
 }
 
 async function submit() {
-  if (!info.value || !canSubmit.value) return
+  const current = info.value
+  if (!current || !canSubmit.value) return
   submitting.value = true
   submitErrorCause.value = null
 
   try {
     const body: Record<string, string> = { token: token.value }
-    if (info.value.hasPassword) {
+    if (current.hasPassword) {
       body.password = password.value
     } else {
       body.emailCode = emailCode.value.trim()
@@ -293,13 +300,13 @@ async function submit() {
       },
     )
 
-    if (!info.value.hasPassword) claimCodeStatus.value = 'success'
+    if (!current.hasPassword) claimCodeStatus.value = 'success'
     if (secondFactorRequired.value && secondFactorMethod.value !== 'backup') {
       secondCodeStatus.value = 'success'
     }
 
     const target = sanitizeIdentraReturnTo(
-      res.redirectTo ?? info.value.returnTo,
+      res.redirectTo ?? current.returnTo,
       '/workspace',
     )
     await navigateTo(target, { external: true, replace: true })
@@ -313,9 +320,9 @@ async function submit() {
     if (code === 'two_factor_required') {
       secondFactorRequired.value = true
       if (
-        !info.value.twoFactorEnabled &&
-        info.value.hasPassword &&
-        info.value.emailTwoFactorEnabled
+        !current.twoFactorEnabled &&
+        current.hasPassword &&
+        current.emailTwoFactorEnabled
       ) {
         secondFactorMethod.value = 'email'
       }

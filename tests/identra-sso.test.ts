@@ -31,6 +31,7 @@ import {
   trimTrailingSlashes,
 } from '../packages/contracts/src/identra-sso.ts'
 import * as processorContracts from '../packages/contracts/src/processor.ts'
+import type { D1Statement, PlatformD1 } from '../packages/platform/src/index.ts'
 import * as accountActivityPlatform from '../packages/platform/src/account-activity.ts'
 import * as accountConnectionsPlatform from '../packages/platform/src/account-connections.ts'
 import {
@@ -131,16 +132,22 @@ const VALID_JPEG_BYTES = Buffer.from(
   'hex',
 )
 
-let cachedSdkModules: {
-  constants: any
-  errors: any
-  oidc: any
-  webhooks: any
-} | null = null
+interface IdentraSdkModules {
+  constants: Record<string, unknown>
+  errors: Record<string, unknown> & {
+    IdentraConfigError: abstract new (
+      ...args: never[]
+    ) => Error & { code: string }
+  }
+  oidc: Record<string, unknown>
+  webhooks: Record<string, unknown>
+}
 
-async function loadSdkModules() {
+let cachedSdkModules: IdentraSdkModules | null = null
+
+async function loadSdkModules(): Promise<IdentraSdkModules> {
   if (!cachedSdkModules) {
-    const [constants, errors, oidc, webhooks] = await Promise.all([
+    const [constants, errors, oidc, webhooks] = (await Promise.all([
       import(
         pathToFileURL(cloudRequire.resolve('@uniiem/identra/constants')).href
       ),
@@ -151,10 +158,35 @@ async function loadSdkModules() {
       import(
         pathToFileURL(cloudRequire.resolve('@uniiem/identra/webhooks')).href
       ),
-    ])
+    ])) as [
+      IdentraSdkModules['constants'],
+      IdentraSdkModules['errors'],
+      IdentraSdkModules['oidc'],
+      IdentraSdkModules['webhooks'],
+    ]
     cachedSdkModules = { constants, errors, oidc, webhooks }
   }
   return cachedSdkModules
+}
+
+function asRecord(value: unknown, label: string): Record<string, unknown> {
+  assert.ok(
+    value !== null && typeof value === 'object' && !Array.isArray(value),
+    `Expected ${label} to be an object`,
+  )
+  return value as Record<string, unknown>
+}
+
+function asStringArray(value: unknown, label: string): string[] {
+  assert.ok(Array.isArray(value), `Expected ${label} to be an array`)
+  for (const entry of value) {
+    assert.equal(
+      typeof entry,
+      'string',
+      `Expected ${label} items to be strings`,
+    )
+  }
+  return value as string[]
 }
 
 function generateTotpFromUri(uri: string, nowMs = Date.now()): string {
@@ -647,6 +679,18 @@ class CookieJar {
     return this.cookies.get(name)
   }
 
+  set(name: string, value: string) {
+    this.cookies.set(name, value)
+  }
+
+  clone(): CookieJar {
+    const copy = new CookieJar()
+    for (const [k, v] of this.cookies.entries()) {
+      copy.cookies.set(k, v)
+    }
+    return copy
+  }
+
   clear() {
     this.cookies.clear()
   }
@@ -662,7 +706,7 @@ async function createMiniflareD1() {
     }),
   )
   try {
-    const db = await mf.getD1Database('DB')
+    const db = (await mf.getD1Database('DB')) as unknown as PlatformD1
     const migrationsDir = new URL(
       '../packages/platform/migrations/',
       import.meta.url,
@@ -742,7 +786,7 @@ async function createCloudIdentraHarness() {
   const cloudAccount = async (event: h3.H3Event) => {
     if (!event.context.cloudAccountAuth) {
       event.context.cloudAccountAuth = createAccountAuth(
-        db as any,
+        db as unknown as Parameters<typeof createAccountAuth>[0],
         {
           portalOrigin: runtimeConfig.platform.portalOrigin,
           secret: runtimeConfig.platform.secret,
@@ -862,6 +906,24 @@ async function createCloudIdentraHarness() {
     return mod.exports.default as h3.EventHandler
   }
 
+  let nextBatchFailure: Error | null = null
+  const routeDb = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === 'batch') {
+        return async (statements: D1Statement[]) => {
+          if (nextBatchFailure) {
+            const error = nextBatchFailure
+            nextBatchFailure = null
+            throw error
+          }
+          return target.batch(statements)
+        }
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+
   const requestStore = new AsyncLocalStorage<{ request: Request }>()
   const app = h3.createApp()
 
@@ -869,7 +931,7 @@ async function createCloudIdentraHarness() {
     h3.defineEventHandler((event) => {
       const store = requestStore.getStore()
       event.context.cloudflare = {
-        env: { DB: db, EMAIL: emailBinding },
+        env: { DB: routeDb, EMAIL: emailBinding },
         request: store?.request,
       }
     }),
@@ -951,7 +1013,7 @@ async function createCloudIdentraHarness() {
   let requestSeq = 1
   const createAuth = () =>
     createAccountAuth(
-      db as any,
+      db as unknown as Parameters<typeof createAccountAuth>[0],
       {
         portalOrigin: runtimeConfig.platform.portalOrigin,
         secret: runtimeConfig.platform.secret,
@@ -1020,7 +1082,7 @@ async function createCloudIdentraHarness() {
       body?: Record<string, unknown>
       jar?: CookieJar
     },
-  ): Promise<{ response: Response; data: any }> {
+  ): Promise<{ response: Response; data: unknown }> {
     const auth = createAuth()
     const method = opts?.method ?? (opts?.body ? 'POST' : 'GET')
     const headers: Record<string, string> = {
@@ -1041,7 +1103,7 @@ async function createCloudIdentraHarness() {
     )
     opts?.jar?.capture(response)
     const text = await response.text()
-    let data: any
+    let data: unknown
     try {
       data = JSON.parse(text)
     } catch {
@@ -1128,7 +1190,9 @@ async function createCloudIdentraHarness() {
       })
       assert.equal(verify.response.status, 200, JSON.stringify(verify.data))
       const sess = await authApi('/get-session', { jar })
-      userId = Number(sess.data.user.id)
+      const sessData = asRecord(sess.data, 'get-session response')
+      const sessUser = asRecord(sessData.user, 'get-session user')
+      userId = Number(sessUser.id)
 
       if (input.totp) {
         const enableTotp = await authApi('/two-factor/enable', {
@@ -1140,10 +1204,12 @@ async function createCloudIdentraHarness() {
           200,
           JSON.stringify(enableTotp.data),
         )
-        totpUri = enableTotp.data.totpURI
-        backupCodes = enableTotp.data.backupCodes
+        const totpData = asRecord(enableTotp.data, 'two-factor/enable totp')
+        assert.equal(typeof totpData.totpURI, 'string')
+        totpUri = totpData.totpURI as string
+        backupCodes = asStringArray(totpData.backupCodes, 'totp backupCodes')
         const verifyTotp = await authApi('/two-factor/verify-totp', {
-          body: { code: generateTotpFromUri(totpUri!) },
+          body: { code: generateTotpFromUri(totpUri) },
           jar,
         })
         assert.equal(
@@ -1163,8 +1229,9 @@ async function createCloudIdentraHarness() {
           200,
           JSON.stringify(enableOtp.data),
         )
-        if (!backupCodes.length && Array.isArray(enableOtp.data.backupCodes)) {
-          backupCodes = enableOtp.data.backupCodes
+        const otpData = asRecord(enableOtp.data, 'two-factor/enable otp')
+        if (!backupCodes.length && Array.isArray(otpData.backupCodes)) {
+          backupCodes = asStringArray(otpData.backupCodes, 'otp backupCodes')
         }
       }
     } else {
@@ -1203,10 +1270,18 @@ async function createCloudIdentraHarness() {
           200,
           JSON.stringify(enableTotp.data),
         )
-        totpUri = enableTotp.data.totpURI
-        backupCodes = enableTotp.data.backupCodes
+        const totpData = asRecord(
+          enableTotp.data,
+          'passwordless two-factor/enable totp',
+        )
+        assert.equal(typeof totpData.totpURI, 'string')
+        totpUri = totpData.totpURI as string
+        backupCodes = asStringArray(
+          totpData.backupCodes,
+          'passwordless totp backupCodes',
+        )
         const verifyTotp = await authApi('/two-factor/verify-totp', {
-          body: { code: generateTotpFromUri(totpUri!) },
+          body: { code: generateTotpFromUri(totpUri) },
           jar,
         })
         assert.equal(
@@ -1246,6 +1321,9 @@ async function createCloudIdentraHarness() {
     seedRootAdmin,
     enableIdentraSso,
     createVerifiedLocalUser,
+    setNextBatchFailure: (error: Error | null) => {
+      nextBatchFailure = error
+    },
     dispose: async () => {
       setIdentraFetchForTest(null)
       clearIdentraClientCacheForTest()
@@ -1519,9 +1597,12 @@ test('2. Admin DB config & connectivity probe: root-only, optimistic revision, s
     assert.ok(!JSON.stringify(saved).includes(CLIENT_SECRET))
     assert.ok(!JSON.stringify(saved).includes(WEBHOOK_SECRET_CURRENT))
 
-    const rawRow = (await db
-      .prepare("SELECT * FROM identra_sso_config WHERE id='default'")
-      .first()) as Record<string, any>
+    const rawRow = await db
+      .prepare(
+        "SELECT client_secret_enc, webhook_secret_enc FROM identra_sso_config WHERE id='default'",
+      )
+      .first<{ client_secret_enc: string; webhook_secret_enc: string }>()
+    assert.ok(rawRow)
     assert.ok(!rawRow.client_secret_enc.includes(CLIENT_SECRET))
     assert.ok(!rawRow.webhook_secret_enc.includes(WEBHOOK_SECRET_CURRENT))
 
@@ -1564,9 +1645,12 @@ test('2. Admin DB config & connectivity probe: root-only, optimistic revision, s
       PORTAL_ORIGIN,
     )
     assert.equal(preserved.revision, 3)
-    const afterPreserveRow = (await db
-      .prepare("SELECT * FROM identra_sso_config WHERE id='default'")
-      .first()) as Record<string, any>
+    const afterPreserveRow = await db
+      .prepare(
+        "SELECT client_secret_enc, webhook_secret_enc FROM identra_sso_config WHERE id='default'",
+      )
+      .first<{ client_secret_enc: string; webhook_secret_enc: string }>()
+    assert.ok(afterPreserveRow)
     assert.equal(afterPreserveRow.client_secret_enc, rawRow.client_secret_enc)
     assert.equal(afterPreserveRow.webhook_secret_enc, rawRow.webhook_secret_enc)
 
@@ -1736,6 +1820,51 @@ test('2. Admin DB config & connectivity probe: root-only, optimistic revision, s
     assert.equal(noEs256Probe.ok, false)
     assert.equal(noEs256Probe.es256KeyCount, 0)
     assert.match(noEs256Probe.message, /ES256/i)
+
+    // Rejects structurally invalid ES256/P-256 JWK and private JWK via Web Crypto importKey (#7)
+    provider.setJwksKeys([
+      {
+        kty: 'EC',
+        crv: 'P-256',
+        use: 'sig',
+        alg: 'ES256',
+        kid: 'bad-coords-1',
+        x: 'not-a-valid-p256-coordinate',
+        y: 'not-a-valid-p256-coordinate',
+      },
+      {
+        ...provider.publicJwk,
+        kid: 'private-leak-1',
+        d: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      },
+    ])
+    const invalidJwkProbe = await testIdentraSsoConnection(
+      { issuerUrl: ISSUER_URL, clientId: CLIENT_ID },
+      { fetch: provider.mockFetch },
+    )
+    assert.equal(invalidJwkProbe.ok, false)
+    assert.equal(invalidJwkProbe.es256KeyCount, 0)
+    assert.match(invalidJwkProbe.message, /ES256/i)
+
+    // Counts only usable public ES256 keys when mixed with invalid candidates
+    provider.setJwksKeys([
+      {
+        kty: 'EC',
+        crv: 'P-256',
+        use: 'sig',
+        alg: 'ES256',
+        kid: 'bad-coords-2',
+        x: 'invalid',
+        y: 'invalid',
+      },
+      provider.publicJwk,
+    ])
+    const mixedJwkProbe = await testIdentraSsoConnection(
+      { issuerUrl: ISSUER_URL, clientId: CLIENT_ID },
+      { fetch: provider.mockFetch },
+    )
+    assert.equal(mixedJwkProbe.ok, true)
+    assert.equal(mixedJwkProbe.es256KeyCount, 1)
     provider.resetJwks()
 
     // Fails on invalid issuer / non-loopback http / discovery error
@@ -1963,10 +2092,13 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
       assert.equal(loginRes.status, 302)
       const loc = loginRes.headers.get('location')!
       const state = new URL(loc).searchParams.get('state')!
-      const txRow = (await h.db
-        .prepare('SELECT * FROM identra_auth_tx WHERE state=?')
+      const txRow = await h.db
+        .prepare(
+          'SELECT return_to, purpose, code_verifier FROM identra_auth_tx WHERE state=?',
+        )
         .bind(state)
-        .first()) as Record<string, any>
+        .first<{ return_to: string; purpose: string; code_verifier: string }>()
+      assert.ok(txRow)
       assert.equal(txRow.return_to, '/workspace', `failed for ${badReturnTo}`)
       assert.equal(txRow.purpose, 'login')
       assert.equal(
@@ -1976,10 +2108,29 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
     }
 
     // 4d. Brand-new user auto-provisioning via UserInfo fallback (email/name omitted from ID Token)
+    const newUserJar = new CookieJar()
     const startNewRes = await h.request(
       `/api/auth/identra/login?returnTo=${encodeURIComponent('/account/plan?plan=pro#billing')}`,
+      { jar: newUserJar },
     )
     assert.equal(startNewRes.status, 302)
+    const txBindingSetCookie = startNewRes.headers
+      .getSetCookie()
+      .find((c) => c.startsWith(`${identraUtils.IDENTRA_TX_BINDING_COOKIE}=`))
+    assert.ok(
+      txBindingSetCookie,
+      '__Host-chronoframe-identra-tx cookie must be minted on login initiation',
+    )
+    assert.match(txBindingSetCookie, /HttpOnly/i)
+    assert.match(txBindingSetCookie, /Secure/i)
+    assert.match(txBindingSetCookie, /SameSite=Lax/i)
+    assert.match(txBindingSetCookie, /Path=\//i)
+    assert.doesNotMatch(txBindingSetCookie, /Domain=/i)
+    const capturedBindingCookie = newUserJar.get(
+      identraUtils.IDENTRA_TX_BINDING_COOKIE,
+    )
+    assert.ok(capturedBindingCookie)
+
     const newAuthUrl = startNewRes.headers.get('location')!
     const newCallbackUrl = provider.authorize(newAuthUrl, {
       sub: 'usr_new_photographer_01',
@@ -1993,17 +2144,31 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
       omitNameFromIdToken: true,
     })
 
-    const newUserJar = new CookieJar()
     const cbRes = await h.request(newCallbackUrl, { jar: newUserJar })
     assert.equal(cbRes.status, 302)
     assert.equal(
       cbRes.headers.get('location'),
       '/account/plan?plan=pro#billing',
     )
+    assert.equal(
+      newUserJar.get(identraUtils.IDENTRA_TX_BINDING_COOKIE),
+      undefined,
+      'Binding cookie must be cleared after callback consumes transaction',
+    )
     assert.ok(provider.stats().userInfoCalls >= 1, 'UserInfo fallback must run')
 
-    // Atomic single-use tx: replaying callback URL fails with transaction_expired
-    const replayRes = await h.request(newCallbackUrl)
+    // Replay without binding cookie is rejected before consuming tx -> invalid_request
+    const replayNoCookieRes = await h.request(newCallbackUrl)
+    assert.equal(replayNoCookieRes.status, 302)
+    assert.equal(
+      replayNoCookieRes.headers.get('location'),
+      '/signin?identra_error=invalid_request',
+    )
+
+    // Atomic single-use tx: replaying callback URL WITH captured binding cookie -> transaction_expired
+    const replayJar = new CookieJar()
+    replayJar.set(identraUtils.IDENTRA_TX_BINDING_COOKIE, capturedBindingCookie)
+    const replayRes = await h.request(newCallbackUrl, { jar: replayJar })
     assert.equal(replayRes.status, 302)
     assert.equal(
       replayRes.headers.get('location'),
@@ -2011,11 +2176,16 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
     )
 
     // Verify provisioned user, onboarding trigger, signup_offer, ZERO admin roles, default workspace, and cookie!
-    const newUserRow = (await h.db
+    const newUserRow = await h.db
       .prepare(
-        "SELECT * FROM platform_users WHERE email='newphoto@example.com'",
+        "SELECT id, email_verified, name, signup_offer FROM platform_users WHERE email='newphoto@example.com'",
       )
-      .first()) as Record<string, any>
+      .first<{
+        id: number
+        email_verified: number
+        name: string
+        signup_offer: string | null
+      }>()
     assert.ok(newUserRow)
     assert.ok(Number.isSafeInteger(newUserRow.id) && newUserRow.id > 0)
     assert.equal(newUserRow.email_verified, 1)
@@ -2061,16 +2231,21 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
     assert.equal(authSession.user.email, 'newphoto@example.com')
 
     // Verify encrypted id_token_hint stored in identra_session_meta
-    const sessionMeta = (await h.db
-      .prepare('SELECT * FROM identra_session_meta WHERE session_id=?')
+    const sessionMeta = await h.db
+      .prepare(
+        'SELECT identra_sid, id_token_hint_enc FROM identra_session_meta WHERE session_id=?',
+      )
       .bind(Number(authSession.session.id))
-      .first()) as Record<string, any>
+      .first<{ identra_sid: string | null; id_token_hint_enc: string }>()
     assert.ok(sessionMeta)
     assert.equal(sessionMeta.identra_sid, 'ses_new_01')
     assert.match(sessionMeta.id_token_hint_enc, /^v1:/)
 
     // 4e. RFC 9207 iss mismatch rejected
-    const badIssStart = await h.request('/api/auth/identra/login')
+    const badIssJar = new CookieJar()
+    const badIssStart = await h.request('/api/auth/identra/login', {
+      jar: badIssJar,
+    })
     const badIssCb = provider.authorize(
       badIssStart.headers.get('location')!,
       {
@@ -2080,7 +2255,7 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
       },
       { issOverride: 'https://rogue.issuer.example' },
     )
-    const badIssRes = await h.request(badIssCb)
+    const badIssRes = await h.request(badIssCb, { jar: badIssJar })
     assert.equal(badIssRes.status, 302)
     assert.equal(
       badIssRes.headers.get('location'),
@@ -2088,7 +2263,10 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
     )
 
     // 4f. IdentraAssuranceError('EMAIL_NOT_VERIFIED') -> email_not_verified
-    const unverifiedStart = await h.request('/api/auth/identra/login')
+    const unverifiedJar = new CookieJar()
+    const unverifiedStart = await h.request('/api/auth/identra/login', {
+      jar: unverifiedJar,
+    })
     const unverifiedCb = provider.authorize(
       unverifiedStart.headers.get('location')!,
       {
@@ -2097,7 +2275,7 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
         emailVerified: false,
       },
     )
-    const unverifiedRes = await h.request(unverifiedCb)
+    const unverifiedRes = await h.request(unverifiedCb, { jar: unverifiedJar })
     assert.equal(unverifiedRes.status, 302)
     assert.equal(
       unverifiedRes.headers.get('location'),
@@ -2117,7 +2295,10 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
       .bind(newUserRow.id)
       .run()
 
-    const reloginStart = await h.request('/api/auth/identra/login')
+    const reloginJar = new CookieJar()
+    const reloginStart = await h.request('/api/auth/identra/login', {
+      jar: reloginJar,
+    })
     const reloginCb = provider.authorize(
       reloginStart.headers.get('location')!,
       {
@@ -2129,7 +2310,6 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
         securityVersion: 2, // lower than current 3 -> must NOT regress!
       },
     )
-    const reloginJar = new CookieJar()
     const reloginRes = await h.request(reloginCb, { jar: reloginJar })
     assert.equal(reloginRes.status, 302)
     assert.equal(reloginRes.headers.get('location'), '/workspace')
@@ -2138,10 +2318,17 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
     })
     assert.equal(Number(reloginSession?.user.id), newUserRow.id)
 
-    const updatedLink = (await h.db
-      .prepare('SELECT * FROM identra_identity_links WHERE subject=?')
+    const updatedLink = await h.db
+      .prepare(
+        'SELECT external_name, external_email, last_security_version FROM identra_identity_links WHERE subject=?',
+      )
       .bind('usr_new_photographer_01')
-      .first()) as Record<string, any>
+      .first<{
+        external_name: string | null
+        external_email: string | null
+        last_security_version: number
+      }>()
+    assert.ok(updatedLink)
     assert.equal(updatedLink.external_name, 'Ada Updated')
     assert.equal(updatedLink.external_email, 'updated-ext@example.com')
     assert.equal(
@@ -2152,13 +2339,14 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
 
     // Blocks frozen & revoked links, plus local suspended & deleted accounts
     const loginAttemptForExisting = async () => {
-      const s = await h.request('/api/auth/identra/login')
+      const attemptJar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar: attemptJar })
       const cb = provider.authorize(s.headers.get('location')!, {
         sub: 'usr_new_photographer_01',
         email: 'updated-ext@example.com',
         emailVerified: true,
       })
-      return h.request(cb)
+      return h.request(cb, { jar: attemptJar })
     }
 
     await h.db
@@ -2225,7 +2413,10 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
       email: 'collision@example.com',
       password: 'CollisionPassword!2026',
     })
-    const collideStart = await h.request('/api/auth/identra/login')
+    const collideJar = new CookieJar()
+    const collideStart = await h.request('/api/auth/identra/login', {
+      jar: collideJar,
+    })
     const collideCb = provider.authorize(
       collideStart.headers.get('location')!,
       {
@@ -2235,7 +2426,6 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
         name: 'External Collision',
       },
     )
-    const collideJar = new CookieJar()
     const collideRes = await h.request(collideCb, { jar: collideJar })
     assert.equal(collideRes.status, 302)
     const completeLoc = collideRes.headers.get('location')!
@@ -2255,22 +2445,26 @@ test('4. OIDC login, callback, PKCE/RFC 9207/assurance, UserInfo fallback, new-u
       completeLoc,
       PORTAL_ORIGIN,
     ).searchParams.get('token')!
-    const pendingRow = (await h.db
-      .prepare('SELECT * FROM identra_pending_onboarding WHERE token=?')
+    const pendingRow = await h.db
+      .prepare(
+        'SELECT mode, conflict_user_id FROM identra_pending_onboarding WHERE token=?',
+      )
       .bind(onboardingToken)
-      .first()) as Record<string, any>
+      .first<{ mode: string; conflict_user_id: number | null }>()
+    assert.ok(pendingRow)
     assert.equal(pendingRow.mode, 'claim')
     assert.equal(pendingRow.conflict_user_id, localUser.userId)
 
     // Colliding local user checks: suspended, deleted, already-bound-other-sub
     const attemptCollision = async (email: string, sub: string) => {
-      const s = await h.request('/api/auth/identra/login')
+      const attemptJar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar: attemptJar })
       const cb = provider.authorize(s.headers.get('location')!, {
         sub,
         email,
         emailVerified: true,
       })
-      return h.request(cb)
+      return h.request(cb, { jar: attemptJar })
     }
 
     await h.db
@@ -2331,7 +2525,8 @@ test('5. Account claim onboarding: password, password+TOTP/backup, password+emai
     await h.enableIdentraSso({ mode: 'optional' })
 
     const triggerClaim = async (email: string, sub: string) => {
-      const s = await h.request('/api/auth/identra/login')
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
       const cb = provider.authorize(s.headers.get('location')!, {
         sub,
         email,
@@ -2339,7 +2534,7 @@ test('5. Account claim onboarding: password, password+TOTP/backup, password+emai
         name: 'Claiming User',
         sid: `ses_claim_${sub}`,
       })
-      const res = await h.request(cb)
+      const res = await h.request(cb, { jar })
       assert.equal(res.status, 302)
       const loc = res.headers.get('location')!
       assert.match(loc, /^\/auth\/identra\/complete\?token=ob_/)
@@ -2722,10 +2917,14 @@ test('6. Authenticated link, status, error guards, unlink freshness/password, an
       '/account?identra_error=already_linked#security',
     )
 
-    // 6c. session_mismatch when User B initiates link and User A hits callback
+    // 6c. Cross-browser callback without User B's tx binding cookie -> invalid_request (without consuming tx);
+    //     same-browser session switch (User B's tx binding cookie + User A's session) -> session_mismatch.
     const linkStartB1 = await h.request('/api/auth/identra/link', {
       jar: userB.jar,
     })
+    const linkB1State = new URL(
+      linkStartB1.headers.get('location')!,
+    ).searchParams.get('state')!
     const mismatchCb = provider.authorize(
       linkStartB1.headers.get('location')!,
       {
@@ -2734,7 +2933,28 @@ test('6. Authenticated link, status, error guards, unlink freshness/password, an
         emailVerified: true,
       },
     )
-    const mismatchRes = await h.request(mismatchCb, { jar: userA.jar })
+    const crossBrowserRes = await h.request(mismatchCb, { jar: userA.jar })
+    assert.equal(crossBrowserRes.status, 302)
+    assert.equal(
+      crossBrowserRes.headers.get('location'),
+      '/signin?identra_error=invalid_request',
+    )
+    const unconsumedLinkTx = await h.db
+      .prepare('SELECT consumed_at FROM identra_auth_tx WHERE state=?')
+      .bind(linkB1State)
+      .first<{ consumed_at: string | null }>()
+    assert.equal(
+      unconsumedLinkTx?.consumed_at,
+      null,
+      'Cross-browser link CSRF rejection must not consume the initiating transaction',
+    )
+
+    const switchedBrowserJar = userA.jar.clone()
+    switchedBrowserJar.set(
+      identraUtils.IDENTRA_TX_BINDING_COOKIE,
+      userB.jar.get(identraUtils.IDENTRA_TX_BINDING_COOKIE)!,
+    )
+    const mismatchRes = await h.request(mismatchCb, { jar: switchedBrowserJar })
     assert.equal(mismatchRes.status, 302)
     assert.equal(
       mismatchRes.headers.get('location'),
@@ -2790,13 +3010,15 @@ test('6. Authenticated link, status, error guards, unlink freshness/password, an
 
     // 6f. Bidirectional lockout guard: Identra-only user blocked from unlinking,
     //     unblocked by passkey OR configured social provider, and GitHub unlink allowed when Identra is linked!
-    const ssoStart = await h.request('/api/auth/identra/login')
+    const lockoutJar = new CookieJar()
+    const ssoStart = await h.request('/api/auth/identra/login', {
+      jar: lockoutJar,
+    })
     const ssoCb = provider.authorize(ssoStart.headers.get('location')!, {
       sub: 'usr_lockout_guard_01',
       email: 'lockout@example.com',
       emailVerified: true,
     })
-    const lockoutJar = new CookieJar()
     assert.equal((await h.request(ssoCb, { jar: lockoutJar })).status, 302)
     const lockoutUser = (await h.db
       .prepare(
@@ -2974,13 +3196,13 @@ test('7. Avatar sync rejects SSRF/non-HTTPS/redirect/oversized/bad-magic-bytes a
     setIdentraFetchForTest(provider.mockFetch)
     await h.enableIdentraSso({ mode: 'optional' })
 
-    const s = await h.request('/api/auth/identra/login')
+    const jar = new CookieJar()
+    const s = await h.request('/api/auth/identra/login', { jar })
     const cb = provider.authorize(s.headers.get('location')!, {
       sub: 'usr_avatar_tester_01',
       email: 'avatar@example.com',
       emailVerified: true,
     })
-    const jar = new CookieJar()
     assert.equal((await h.request(cb, { jar })).status, 302)
     const userRow = (await h.db
       .prepare("SELECT id FROM platform_users WHERE email='avatar@example.com'")
@@ -3128,14 +3350,14 @@ test('8. Active RP-Initiated Logout returns endSessionUrl only in primary mode f
     await h.enableIdentraSso({ mode: 'optional' })
 
     // Create an Identra session and a local-only session
-    const s = await h.request('/api/auth/identra/login')
+    const identraJar = new CookieJar()
+    const s = await h.request('/api/auth/identra/login', { jar: identraJar })
     const cb = provider.authorize(s.headers.get('location')!, {
       sub: 'usr_rp_logout_01',
       email: 'rplogout@example.com',
       emailVerified: true,
       sid: 'ses_rp_logout_01',
     })
-    const identraJar = new CookieJar()
     assert.equal((await h.request(cb, { jar: identraJar })).status, 302)
 
     const localUser = await h.createVerifiedLocalUser({
@@ -3223,14 +3445,14 @@ test('9. Back-Channel Logout enforces no-store/no-cache on 200 & 400, validates 
     await h.enableIdentraSso({ mode: 'optional' })
 
     const loginWithSid = async (sid: string) => {
-      const s = await h.request('/api/auth/identra/login')
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
       const cb = provider.authorize(s.headers.get('location')!, {
         sub: 'usr_bcl_01',
         email: 'bcl@example.com',
         emailVerified: true,
         sid,
       })
-      const jar = new CookieJar()
       assert.equal((await h.request(cb, { jar })).status, 302)
       return jar
     }
@@ -3365,7 +3587,8 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
     })
 
     const loginSub = async (sub: string, email: string, sid: string) => {
-      const s = await h.request('/api/auth/identra/login')
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
       const cb = provider.authorize(s.headers.get('location')!, {
         sub,
         email,
@@ -3373,7 +3596,6 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
         sid,
         securityVersion: 1,
       })
-      const jar = new CookieJar()
       assert.equal((await h.request(cb, { jar })).status, 302)
       return jar
     }
@@ -3522,10 +3744,13 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       }),
       null,
     )
-    const linkAfterSessionsRevoked = (await h.db
-      .prepare('SELECT * FROM identra_identity_links WHERE subject=?')
+    const linkAfterSessionsRevoked = await h.db
+      .prepare(
+        'SELECT last_security_version FROM identra_identity_links WHERE subject=?',
+      )
       .bind('usr_wh_main_01')
-      .first()) as Record<string, any>
+      .first<{ last_security_version: number }>()
+    assert.ok(linkAfterSessionsRevoked)
     assert.equal(linkAfterSessionsRevoked.last_security_version, 3)
 
     // 3) user.frozen (revokes sessions + status='frozen')
@@ -3596,10 +3821,16 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       }),
     )
     assert.equal(emailChangedRes.status, 200)
-    const afterEmailLink = (await h.db
-      .prepare('SELECT * FROM identra_identity_links WHERE subject=?')
+    const afterEmailLink = await h.db
+      .prepare(
+        'SELECT external_email, last_security_version FROM identra_identity_links WHERE subject=?',
+      )
       .bind('usr_wh_main_01')
-      .first()) as Record<string, any>
+      .first<{
+        external_email: string | null
+        last_security_version: number
+      }>()
+    assert.ok(afterEmailLink)
     assert.equal(afterEmailLink.external_email, 'new-ext@uniiem.example')
     assert.equal(afterEmailLink.last_security_version, 7)
 
@@ -3694,7 +3925,8 @@ test('11. Offline revocation reconciliation and full account purge without FK er
       sid: string,
       securityVersion = 1,
     ) => {
-      const s = await h.request('/api/auth/identra/login')
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
       const cb = provider.authorize(s.headers.get('location')!, {
         sub,
         email,
@@ -3702,7 +3934,6 @@ test('11. Offline revocation reconciliation and full account purge without FK er
         sid,
         securityVersion,
       })
-      const jar = new CookieJar()
       assert.equal((await h.request(cb, { jar })).status, 302)
       return jar
     }
@@ -4188,7 +4419,15 @@ test('12. Frontend, i18n, boundary, returnTo, and complete.vue watcher regressio
   for (const locale of ['en', 'zh-Hans']) {
     const t = makeT(locale)
     for (const code of IDENTRA_ERROR_CODES) {
+      const expected = t(`cloud.identra.errors.${code}`, {
+        label: 'Uniiem Custom',
+      })
       const msg = identraError(code, t, 'Uniiem Custom')
+      assert.equal(
+        msg,
+        expected,
+        `${locale} ${code} must match cloud.identra.errors.${code}`,
+      )
       assert.ok(msg.length > 5, `${locale} ${code} must be non-empty`)
       assert.ok(
         !msg.includes('{label}'),
@@ -4209,12 +4448,16 @@ test('12. Frontend, i18n, boundary, returnTo, and complete.vue watcher regressio
         t,
         { label: 'Uniiem Custom' },
       )
-      assert.equal(viaAccountError, msg)
+      assert.equal(viaAccountError, expected)
       assert.ok(
         !viaAccountError.includes('RAW_INTERNAL_PROVIDER_SECRET_DETAIL'),
       )
     }
     const unknownMsg = identraError('RAW_LEAKED_PROVIDER_ERROR', t, 'Uniiem ID')
+    assert.equal(
+      unknownMsg,
+      t('cloud.identra.errors.callback_failed', { label: 'Uniiem ID' }),
+    )
     assert.ok(!unknownMsg.includes('RAW_LEAKED_PROVIDER_ERROR'))
   }
 
@@ -4349,4 +4592,1404 @@ test('12. Frontend, i18n, boundary, returnTo, and complete.vue watcher regressio
   await nextTick()
   await new Promise((r) => setImmediate(r))
   assert.equal(fetchCount, 2)
+})
+
+/* ========================================================================== */
+/* 13. Backend Security, Concurrency & Retry Regressions (#1-#6, #9-#12)      */
+/* ========================================================================== */
+
+test('13. Backend security regressions: login CSRF binding, freeze/session race, conditional link CAS, stale claim invalidation, retryable logout/webhooks, preserved next, atomic backup code, avatar stream timeout, and reconcile unfreeze CAS', async () => {
+  const h = await createCloudIdentraHarness()
+  const provider = createMockIdentraProvider()
+  try {
+    setIdentraFetchForTest(provider.mockFetch)
+    await h.enableIdentraSso({ mode: 'optional' })
+
+    const auth = h.createAuth()
+
+    // 13a. Login CSRF browser-binding cookie (#1)
+    const victimJar = new CookieJar()
+    const victimStart = await h.request('/api/auth/identra/login', {
+      jar: victimJar,
+    })
+    assert.equal(victimStart.status, 302)
+    const victimAuthUrl = victimStart.headers.get('location')!
+    const victimState = new URL(victimAuthUrl).searchParams.get('state')!
+    const victimBinding = victimJar.get(identraUtils.IDENTRA_TX_BINDING_COOKIE)!
+    assert.ok(victimBinding)
+
+    const victimCallbackUrl = provider.authorize(victimAuthUrl, {
+      sub: 'usr_csrf_victim_01',
+      email: 'csrf-victim@example.com',
+      emailVerified: true,
+      sid: 'ses_csrf_victim_01',
+    })
+
+    // Missing cookie -> invalid_request without consuming identra_auth_tx
+    const missingCookieRes = await h.request(victimCallbackUrl)
+    assert.equal(missingCookieRes.status, 302)
+    assert.equal(
+      missingCookieRes.headers.get('location'),
+      '/signin?identra_error=invalid_request',
+    )
+    const txAfterMissing = await h.db
+      .prepare('SELECT consumed_at FROM identra_auth_tx WHERE state=?')
+      .bind(victimState)
+      .first<{ consumed_at: string | null }>()
+    assert.equal(txAfterMissing?.consumed_at, null)
+
+    // Valid binding cookie for a DIFFERENT state -> invalid_request, tx unconsumed, other cookie preserved
+    const otherJar = new CookieJar()
+    const otherStart = await h.request('/api/auth/identra/login', {
+      jar: otherJar,
+    })
+    assert.equal(otherStart.status, 302)
+    const otherBinding = otherJar.get(identraUtils.IDENTRA_TX_BINDING_COOKIE)!
+    assert.ok(otherBinding)
+
+    const mismatchCookieRes = await h.request(victimCallbackUrl, {
+      jar: otherJar,
+    })
+    assert.equal(mismatchCookieRes.status, 302)
+    assert.equal(
+      mismatchCookieRes.headers.get('location'),
+      '/signin?identra_error=invalid_request',
+    )
+    assert.equal(
+      otherJar.get(identraUtils.IDENTRA_TX_BINDING_COOKIE),
+      otherBinding,
+      'Valid cookie belonging to another state must not be cleared',
+    )
+    const txAfterMismatch = await h.db
+      .prepare('SELECT consumed_at FROM identra_auth_tx WHERE state=?')
+      .bind(victimState)
+      .first<{ consumed_at: string | null }>()
+    assert.equal(txAfterMismatch?.consumed_at, null)
+
+    // Corrupt cookie -> invalid_request, corrupt cookie cleared, tx still unconsumed
+    const corruptJar = new CookieJar()
+    corruptJar.set(
+      identraUtils.IDENTRA_TX_BINDING_COOKIE,
+      'login.tampered.deadbeef',
+    )
+    const corruptCookieRes = await h.request(victimCallbackUrl, {
+      jar: corruptJar,
+    })
+    assert.equal(corruptCookieRes.status, 302)
+    assert.equal(
+      corruptCookieRes.headers.get('location'),
+      '/signin?identra_error=invalid_request',
+    )
+    assert.equal(
+      corruptJar.get(identraUtils.IDENTRA_TX_BINDING_COOKIE),
+      undefined,
+      'Corrupt binding cookie must be cleared',
+    )
+    const txAfterCorrupt = await h.db
+      .prepare('SELECT consumed_at FROM identra_auth_tx WHERE state=?')
+      .bind(victimState)
+      .first<{ consumed_at: string | null }>()
+    assert.equal(txAfterCorrupt?.consumed_at, null)
+
+    // Matching browser finishes login cleanly, then replay with captured binding cookie -> transaction_expired
+    const validCsrfRes = await h.request(victimCallbackUrl, { jar: victimJar })
+    assert.equal(validCsrfRes.status, 302)
+    assert.equal(validCsrfRes.headers.get('location'), '/workspace')
+    const txAfterValid = await h.db
+      .prepare('SELECT consumed_at FROM identra_auth_tx WHERE state=?')
+      .bind(victimState)
+      .first<{ consumed_at: string | null }>()
+    assert.ok(txAfterValid?.consumed_at)
+
+    const replayCapturedJar = new CookieJar()
+    replayCapturedJar.set(identraUtils.IDENTRA_TX_BINDING_COOKIE, victimBinding)
+    const replayCapturedRes = await h.request(victimCallbackUrl, {
+      jar: replayCapturedJar,
+    })
+    assert.equal(replayCapturedRes.status, 302)
+    assert.equal(
+      replayCapturedRes.headers.get('location'),
+      '/signin?identra_error=transaction_expired',
+    )
+
+    // 13b. Freeze/revoke vs mintIdentraPlatformSession race guard (#2) & conditional upsertIdentraIdentityLink (#6)
+    const raceUser = await h.db
+      .prepare(
+        "SELECT id FROM platform_users WHERE email='csrf-victim@example.com'",
+      )
+      .first<{ id: number }>()
+    assert.ok(raceUser)
+
+    // Revoke any existing session from 13a so we can assert zero residual sessions after race rollback
+    await h.db
+      .prepare('DELETE FROM platform_auth_sessions WHERE user_id=?')
+      .bind(raceUser.id)
+      .run()
+    await h.db
+      .prepare('DELETE FROM identra_session_meta WHERE subject=?')
+      .bind('usr_csrf_victim_01')
+      .run()
+
+    const runMintRace = async (concurrentStatus: 'frozen' | 'revoked') => {
+      await h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='active', last_security_version=2 WHERE issuer=? AND subject=?",
+        )
+        .bind(ISSUER_URL, 'usr_csrf_victim_01')
+        .run()
+
+      let flipped = false
+      const racingDb = new Proxy(h.db, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              const stmt = target.prepare(sql)
+              if (!sql.includes('INSERT INTO identra_session_meta')) return stmt
+              return new Proxy(stmt, {
+                get(sTarget, sProp, sReceiver) {
+                  if (sProp === 'bind') {
+                    return (...values: (string | number | null)[]) => {
+                      const bound = sTarget.bind(...values)
+                      return new Proxy(bound, {
+                        get(bTarget, bProp, bReceiver) {
+                          if (bProp === 'run') {
+                            return async () => {
+                              const res = await bTarget.run()
+                              if (!flipped) {
+                                flipped = true
+                                await target
+                                  .prepare(
+                                    'UPDATE identra_identity_links SET status=?, last_security_version=5 WHERE issuer=? AND subject=?',
+                                  )
+                                  .bind(
+                                    concurrentStatus,
+                                    ISSUER_URL,
+                                    'usr_csrf_victim_01',
+                                  )
+                                  .run()
+                              }
+                              return res
+                            }
+                          }
+                          const bVal = Reflect.get(bTarget, bProp, bReceiver)
+                          return typeof bVal === 'function'
+                            ? bVal.bind(bTarget)
+                            : bVal
+                        },
+                      })
+                    }
+                  }
+                  const sVal = Reflect.get(sTarget, sProp, sReceiver)
+                  return typeof sVal === 'function' ? sVal.bind(sTarget) : sVal
+                },
+              })
+            }
+          }
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+
+      let caughtError: unknown = null
+      const miniApp = h3.createApp()
+      miniApp.use(
+        h3.defineEventHandler(async (event) => {
+          try {
+            await identraUtils.mintIdentraPlatformSession(
+              event,
+              h.createAuth(),
+              racingDb,
+              {
+                userId: raceUser.id,
+                issuer: ISSUER_URL,
+                subject: 'usr_csrf_victim_01',
+                identraSid: `ses_race_${concurrentStatus}`,
+                securityVersion: 2,
+                encryptionSecret: h.storageSecret,
+              },
+            )
+            return { ok: true }
+          } catch (error) {
+            caughtError = error
+            return { ok: false }
+          }
+        }),
+      )
+      const raceRes = await h3.toWebHandler(miniApp)(
+        new Request(`${PORTAL_ORIGIN}/internal-race-probe`),
+      )
+      assert.equal(flipped, true, 'Simulated concurrent freeze/revoke must run')
+      assert.ok(caughtError instanceof identraUtils.IdentraRouteError)
+      assert.equal(caughtError.statusCode, 403)
+      assert.equal(
+        caughtError.code,
+        concurrentStatus === 'frozen' ? 'account_frozen' : 'account_revoked',
+      )
+      assert.equal(
+        raceRes.headers
+          .getSetCookie()
+          .find((c) => c.startsWith('__Host-chronoframe-auth=')),
+        undefined,
+        'No auth cookie may be issued when concurrent freeze/revoke raced',
+      )
+      const residualSess = await h.db
+        .prepare('SELECT id FROM platform_auth_sessions WHERE user_id=?')
+        .bind(raceUser.id)
+        .first()
+      assert.equal(residualSess, null, 'Minted session row must be cleaned up')
+      const residualMeta = await h.db
+        .prepare('SELECT session_id FROM identra_session_meta WHERE subject=?')
+        .bind('usr_csrf_victim_01')
+        .first()
+      assert.equal(residualMeta, null, 'Session meta row must be cleaned up')
+    }
+
+    await runMintRace('frozen')
+    await runMintRace('revoked')
+
+    // Conditional upsertIdentraIdentityLink (#6): refuses stale reactivation of frozen/revoked link
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='frozen', last_security_version=5 WHERE issuer=? AND subject=?",
+      )
+      .bind(ISSUER_URL, 'usr_csrf_victim_01')
+      .run()
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_csrf_victim_01',
+        userId: raceUser.id,
+        status: 'active',
+        lastSecurityVersion: 6,
+        expectedExisting: null,
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'account_frozen',
+    )
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_csrf_victim_01',
+        userId: raceUser.id,
+        status: 'active',
+        lastSecurityVersion: 6,
+        expectedExisting: { status: 'active', lastSecurityVersion: 2 },
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'account_frozen',
+    )
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_csrf_victim_01',
+        userId: raceUser.id,
+        status: 'active',
+        lastSecurityVersion: 6,
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'account_frozen',
+    )
+
+    // Revoked link: stale expectedExisting fails, matching observed revoked relink succeeds
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='revoked', last_security_version=6 WHERE issuer=? AND subject=?",
+      )
+      .bind(ISSUER_URL, 'usr_csrf_victim_01')
+      .run()
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_csrf_victim_01',
+        userId: raceUser.id,
+        status: 'active',
+        lastSecurityVersion: 7,
+        expectedExisting: { status: 'revoked', lastSecurityVersion: 5 },
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'account_revoked',
+    )
+    const relinked = await identraPlatform.upsertIdentraIdentityLink(h.db, {
+      issuer: ISSUER_URL,
+      subject: 'usr_csrf_victim_01',
+      userId: raceUser.id,
+      status: 'active',
+      lastSecurityVersion: 7,
+      expectedExisting: { status: 'revoked', lastSecurityVersion: 6 },
+    })
+    assert.equal(relinked.status, 'active')
+    assert.equal(relinked.lastSecurityVersion, 7)
+
+    // Stale active version CAS -> link_state_changed
+    await assert.rejects(
+      identraPlatform.upsertIdentraIdentityLink(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_csrf_victim_01',
+        userId: raceUser.id,
+        status: 'active',
+        lastSecurityVersion: 8,
+        expectedExisting: { status: 'active', lastSecurityVersion: 6 },
+      }),
+      (err: unknown) =>
+        err instanceof identraPlatform.IdentraSsoConfigError &&
+        err.code === 'link_state_changed',
+    )
+
+    // 13c. Security event invalidating identra_pending_onboarding & blocking stale claim reactivation (#3)
+    const triggerClaimWithVersion = async (
+      email: string,
+      sub: string,
+      securityVersion: number,
+    ) => {
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(s.headers.get('location')!, {
+        sub,
+        email,
+        emailVerified: true,
+        sid: `ses_${sub}_${randomBytes(3).toString('hex')}`,
+        securityVersion,
+      })
+      const res = await h.request(cb, { jar })
+      assert.equal(res.status, 302)
+      const loc = res.headers.get('location')!
+      assert.match(loc, /^\/auth\/identra\/complete\?token=ob_/)
+      return new URL(loc, PORTAL_ORIGIN).searchParams.get('token')!
+    }
+
+    const postWebhook = (payload: Record<string, unknown>) => {
+      const signed = provider.signWebhook(payload, WEBHOOK_SECRET_CURRENT)
+      return h.request('/api/auth/identra/webhook', {
+        method: 'POST',
+        includeOrigin: false,
+        headers: signed.headers,
+        body: signed.rawBody,
+      })
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000)
+    const staleClaimPwd = 'StaleClaimPassword!2026'
+    await h.createVerifiedLocalUser({
+      email: 'stale-claim-prelink@example.com',
+      password: staleClaimPwd,
+    })
+    const obPreLink1 = await triggerClaimWithVersion(
+      'stale-claim-prelink@example.com',
+      'usr_prelink_sec_01',
+      2,
+    )
+    const obPreLink2 = await triggerClaimWithVersion(
+      'stale-claim-prelink@example.com',
+      'usr_prelink_sec_01',
+      2,
+    )
+
+    // Deliver user.frozen webhook BEFORE any identra_identity_links row exists
+    const preLinkFreezeRes = await postWebhook({
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: `evt_prelink_freeze_${randomBytes(6).toString('hex')}`,
+      type: 'user.frozen',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_prelink_sec_01',
+      securityVersion: 3,
+    })
+    assert.equal(preLinkFreezeRes.status, 200)
+
+    for (const tok of [obPreLink1, obPreLink2]) {
+      const row = await h.db
+        .prepare(
+          'SELECT consumed_at FROM identra_pending_onboarding WHERE token=?',
+        )
+        .bind(tok)
+        .first<{ consumed_at: string | null }>()
+      assert.ok(
+        row?.consumed_at,
+        'Pre-link security webhook must invalidate pending onboarding claims',
+      )
+      const completeRes = await h.request(
+        '/api/auth/identra/complete-onboarding',
+        {
+          method: 'POST',
+          body: { token: tok, password: staleClaimPwd },
+        },
+      )
+      assert.equal(completeRes.status, 410)
+      assert.equal((await completeRes.json()).code, 'onboarding_expired')
+    }
+
+    // Stale claim against concurrently frozen / revoked / superseded link is rejected without reactivation
+    const staleClaim2Pwd = 'StaleClaimTwoPassword!2026'
+    const staleUser2 = await h.createVerifiedLocalUser({
+      email: 'stale-claim-link@example.com',
+      password: staleClaim2Pwd,
+    })
+    const obStaleLink = await triggerClaimWithVersion(
+      'stale-claim-link@example.com',
+      'usr_stale_claim_link_01',
+      2,
+    )
+    await identraPlatform.upsertIdentraIdentityLink(h.db, {
+      issuer: ISSUER_URL,
+      subject: 'usr_stale_claim_link_01',
+      userId: staleUser2.userId,
+      status: 'frozen',
+      lastSecurityVersion: 3,
+      expectedExisting: null,
+    })
+    const frozenClaimRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: { token: obStaleLink, password: staleClaim2Pwd },
+      },
+    )
+    assert.equal(frozenClaimRes.status, 403)
+    assert.equal((await frozenClaimRes.json()).code, 'account_frozen')
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_stale_claim_link_01',
+        )
+      )?.status,
+      'frozen',
+    )
+
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='revoked', last_security_version=4 WHERE issuer=? AND subject=?",
+      )
+      .bind(ISSUER_URL, 'usr_stale_claim_link_01')
+      .run()
+    const revokedClaimRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: { token: obStaleLink, password: staleClaim2Pwd },
+      },
+    )
+    assert.equal(revokedClaimRes.status, 403)
+    assert.equal((await revokedClaimRes.json()).code, 'account_revoked')
+
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='active', last_security_version=5 WHERE issuer=? AND subject=?",
+      )
+      .bind(ISSUER_URL, 'usr_stale_claim_link_01')
+      .run()
+    const supersededClaimRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: { token: obStaleLink, password: staleClaim2Pwd },
+      },
+    )
+    assert.equal(supersededClaimRes.status, 410)
+    assert.equal((await supersededClaimRes.json()).code, 'onboarding_expired')
+
+    // Completing one claim invalidates sibling pending claims for the same subject
+    const sibPwd = 'SiblingClaimPass!2026'
+    await h.createVerifiedLocalUser({
+      email: 'sibling-claim@example.com',
+      password: sibPwd,
+    })
+    const obSib1 = await triggerClaimWithVersion(
+      'sibling-claim@example.com',
+      'usr_sibling_claim_01',
+      1,
+    )
+    const obSib2 = await triggerClaimWithVersion(
+      'sibling-claim@example.com',
+      'usr_sibling_claim_01',
+      1,
+    )
+    assert.equal(
+      (
+        await h.request('/api/auth/identra/complete-onboarding', {
+          method: 'POST',
+          body: { token: obSib1, password: sibPwd },
+        })
+      ).status,
+      200,
+    )
+    const sib2Res = await h.request('/api/auth/identra/complete-onboarding', {
+      method: 'POST',
+      body: { token: obSib2, password: sibPwd },
+    })
+    assert.equal(sib2Res.status, 410)
+    assert.equal((await sib2Res.json()).code, 'onboarding_expired')
+
+    // 13d. Retryable Back-Channel Logout (#4) & Security Webhook (#5) on transient D1 error
+    const loginFresh = async (sub: string, email: string, sid: string) => {
+      const jar = new CookieJar()
+      const s = await h.request('/api/auth/identra/login', { jar })
+      const cb = provider.authorize(s.headers.get('location')!, {
+        sub,
+        email,
+        emailVerified: true,
+        sid,
+        securityVersion: 1,
+      })
+      assert.equal((await h.request(cb, { jar })).status, 302)
+      return jar
+    }
+
+    const bclRetryJar = await loginFresh(
+      'usr_bcl_retry_01',
+      'bcl-retry@example.com',
+      'ses_bcl_retry_01',
+    )
+    const bclRetryJti = `bcl_retry_${randomBytes(6).toString('hex')}`
+    const bclRetryToken = provider.signLogoutToken({
+      sub: 'usr_bcl_retry_01',
+      sid: 'ses_bcl_retry_01',
+      jti: bclRetryJti,
+    })
+    const sendBcl = () =>
+      h.request('/api/auth/identra/backchannel-logout', {
+        method: 'POST',
+        includeOrigin: false,
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ logout_token: bclRetryToken }).toString(),
+      })
+
+    h.setNextBatchFailure(new Error('Simulated transient D1 outage'))
+    const bclFailRes = await sendBcl()
+    assert.equal(bclFailRes.status, 503)
+    assert.equal(bclFailRes.headers.get('cache-control'), 'no-store')
+    assert.equal(bclFailRes.headers.get('pragma'), 'no-cache')
+    assert.equal(
+      await identraPlatform.hasIdentraProcessedEvent(
+        h.db,
+        `bcl:${bclRetryJti}`,
+      ),
+      false,
+      'Failed logout must not record identra_processed_events',
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: bclRetryJar.header() }),
+      }),
+      'Session remains active until retry succeeds',
+    )
+
+    const bclRetryOk = await sendBcl()
+    assert.equal(bclRetryOk.status, 200)
+    assert.deepEqual(await bclRetryOk.json(), { ok: true })
+    assert.equal(
+      await identraPlatform.hasIdentraProcessedEvent(
+        h.db,
+        `bcl:${bclRetryJti}`,
+      ),
+      true,
+    )
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: bclRetryJar.header() }),
+      }),
+      null,
+      'Redelivered backchannel logout must revoke session',
+    )
+    const bclThirdRes = await sendBcl()
+    assert.equal(bclThirdRes.status, 200)
+    assert.deepEqual(await bclThirdRes.json(), {
+      ok: true,
+      deduplicated: true,
+    })
+
+    const whRetryJar = await loginFresh(
+      'usr_wh_retry_01',
+      'wh-retry@example.com',
+      'ses_wh_retry_01',
+    )
+    const whRetryJti = `evt_wh_retry_${randomBytes(6).toString('hex')}`
+    const whRetryPayload = {
+      iss: ISSUER_URL,
+      aud: CLIENT_ID,
+      jti: whRetryJti,
+      type: 'user.frozen',
+      iat: nowSec,
+      exp: nowSec + 300,
+      sub: 'usr_wh_retry_01',
+      securityVersion: 4,
+    }
+    h.setNextBatchFailure(new Error('Simulated transient D1 webhook failure'))
+    const whFailRes = await postWebhook(whRetryPayload)
+    assert.equal(whFailRes.status, 503)
+    assert.equal(whFailRes.headers.get('cache-control'), 'no-store')
+    assert.equal(
+      await identraPlatform.hasIdentraProcessedEvent(h.db, `wh:${whRetryJti}`),
+      false,
+      'Failed webhook must not record identra_processed_events',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_wh_retry_01',
+        )
+      )?.status,
+      'active',
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: whRetryJar.header() }),
+      }),
+    )
+
+    const whRetryOk = await postWebhook(whRetryPayload)
+    assert.equal(whRetryOk.status, 200)
+    assert.deepEqual(await whRetryOk.json(), {
+      ok: true,
+      eventType: 'user.frozen',
+    })
+    assert.equal(
+      await identraPlatform.hasIdentraProcessedEvent(h.db, `wh:${whRetryJti}`),
+      true,
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_wh_retry_01',
+        )
+      )?.status,
+      'frozen',
+    )
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: whRetryJar.header() }),
+      }),
+      null,
+    )
+    const whThirdRes = await postWebhook(whRetryPayload)
+    assert.equal(whThirdRes.status, 200)
+    assert.deepEqual(await whThirdRes.json(), {
+      ok: true,
+      deduplicated: true,
+      eventType: 'user.frozen',
+    })
+
+    // 13e. Preserved sanitized `next` parameter on error redirects (#9)
+    const nextDest = '/account/plan?plan=pro#billing'
+    const nextJar = new CookieJar()
+    const nextStart = await h.request(
+      `/api/auth/identra/login?returnTo=${encodeURIComponent(nextDest)}`,
+      { jar: nextJar },
+    )
+    const nextCb = provider.authorize(nextStart.headers.get('location')!, {
+      sub: 'usr_next_err_01',
+      email: 'next-err@example.com',
+      emailVerified: false,
+    })
+    const nextErrRes = await h.request(nextCb, { jar: nextJar })
+    assert.equal(nextErrRes.status, 302)
+    assert.equal(
+      nextErrRes.headers.get('location'),
+      `/signin?identra_error=email_not_verified&next=${encodeURIComponent(nextDest)}`,
+    )
+
+    // Initiation error redirect when SSO is disabled preserves sanitized non-default next, drops unsafe next
+    await h.enableIdentraSso({ enabled: false })
+    const disabledWithNext = await h.request(
+      `/api/auth/identra/login?returnTo=${encodeURIComponent(nextDest)}`,
+    )
+    assert.equal(disabledWithNext.status, 302)
+    assert.equal(
+      disabledWithNext.headers.get('location'),
+      `/signin?identra_error=sso_disabled&next=${encodeURIComponent(nextDest)}`,
+    )
+    const disabledUnsafeNext = await h.request(
+      `/api/auth/identra/login?returnTo=${encodeURIComponent('//evil.example/phish')}`,
+    )
+    assert.equal(disabledUnsafeNext.status, 302)
+    assert.equal(
+      disabledUnsafeNext.headers.get('location'),
+      '/signin?identra_error=sso_disabled',
+    )
+    await h.enableIdentraSso({ enabled: true, mode: 'optional' })
+
+    // 13f. Atomic backup code + pending onboarding consumption (#10)
+    const atomicPwd = 'AtomicBackupPass!2026'
+    const atomicUser = await h.createVerifiedLocalUser({
+      email: 'atomic-backup@example.com',
+      password: atomicPwd,
+      totp: true,
+    })
+    const atomicToken1 = await triggerClaimWithVersion(
+      'atomic-backup@example.com',
+      'usr_atomic_backup_01',
+      1,
+    )
+    const tfRowBefore = await identraTotpUtils.getTwoFactorRow(
+      h.db,
+      atomicUser.userId,
+    )
+    assert.ok(tfRowBefore)
+    const authCtx = await auth.$context
+    const prepared = await identraTotpUtils.prepareIdentraClaimBackupCode(
+      h.db,
+      tfRowBefore,
+      authCtx.secretConfig,
+      atomicUser.backupCodes[0]!,
+    )
+    assert.equal(prepared.ok, true)
+
+    // Case 1: Stale backup_codes CAS fails -> pending onboarding token remains unconsumed
+    const staleCasResult =
+      await identraTotpUtils.consumeIdentraPendingOnboardingWithBackupCode(
+        h.db,
+        {
+          token: atomicToken1,
+          issuer: ISSUER_URL,
+          subject: 'usr_atomic_backup_01',
+          conflictUserId: atomicUser.userId,
+          securityVersion: 1,
+          backupRowId: prepared.rowId,
+          previousBackupCodes: 'stale-mismatch-ciphertext',
+          nextBackupCodes: prepared.nextBackupCodes,
+        },
+      )
+    assert.equal(staleCasResult.ok, false)
+    assert.equal(
+      (
+        await h.db
+          .prepare(
+            'SELECT consumed_at FROM identra_pending_onboarding WHERE token=?',
+          )
+          .bind(atomicToken1)
+          .first<{ consumed_at: string | null }>()
+      )?.consumed_at,
+      null,
+      'Failed backup-code CAS must leave pending onboarding unconsumed',
+    )
+
+    // Case 2: Expired/invalidated onboarding fails -> backup code is preserved unchanged and remains usable!
+    await h.db
+      .prepare(
+        'UPDATE identra_pending_onboarding SET expires_at=? WHERE token=?',
+      )
+      .bind(new Date(Date.now() - 10_000).toISOString(), atomicToken1)
+      .run()
+    const expiredTokenResult =
+      await identraTotpUtils.consumeIdentraPendingOnboardingWithBackupCode(
+        h.db,
+        {
+          token: atomicToken1,
+          issuer: ISSUER_URL,
+          subject: 'usr_atomic_backup_01',
+          conflictUserId: atomicUser.userId,
+          securityVersion: 1,
+          backupRowId: prepared.rowId,
+          previousBackupCodes: prepared.previousBackupCodes,
+          nextBackupCodes: prepared.nextBackupCodes,
+        },
+      )
+    assert.equal(expiredTokenResult.ok, false)
+    assert.equal(
+      (await identraTotpUtils.getTwoFactorRow(h.db, atomicUser.userId))
+        ?.backup_codes,
+      tfRowBefore.backup_codes,
+      'Failed onboarding consumption must preserve recovery code',
+    )
+
+    // Verify that exact recovery code still succeeds on a fresh valid onboarding claim
+    const atomicToken2 = await triggerClaimWithVersion(
+      'atomic-backup@example.com',
+      'usr_atomic_backup_01',
+      1,
+    )
+    const okAtomicRes = await h.request(
+      '/api/auth/identra/complete-onboarding',
+      {
+        method: 'POST',
+        body: {
+          token: atomicToken2,
+          password: atomicPwd,
+          secondFactorMethod: 'backup',
+          secondFactorCode: atomicUser.backupCodes[0]!,
+        },
+      },
+    )
+    assert.equal(okAtomicRes.status, 200)
+
+    // 13g. Avatar streaming timeout & early body cancel (#11)
+    let stalledCancelled = false
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(VALID_PNG_BYTES.subarray(0, 8))
+      },
+      cancel() {
+        stalledCancelled = true
+      },
+    })
+    await assert.rejects(
+      identraAvatarUtils.fetchAndValidateIdentraAvatar({
+        avatarUrl: `${ISSUER_URL}/api/v1/avatars/usr_stalled`,
+        issuerUrl: ISSUER_URL,
+        allowInsecureRequests: false,
+        timeoutMs: 60,
+        fetchFn: async () =>
+          new Response(stalledStream, {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          }),
+      }),
+      (err: unknown) =>
+        err instanceof identraAvatarUtils.IdentraAvatarError &&
+        err.statusCode === 502 &&
+        /timed out/i.test(err.message),
+    )
+    assert.equal(
+      stalledCancelled,
+      true,
+      'Stalled avatar stream must be cancelled on deadline timeout',
+    )
+
+    const assertEarlyRejectCancels = async (
+      responseFactory: (stream: ReadableStream<Uint8Array>) => Response,
+      expectedStatus: number,
+    ) => {
+      let cancelled = false
+      const stream = new ReadableStream<Uint8Array>({
+        pull() {},
+        cancel() {
+          cancelled = true
+        },
+      })
+      await assert.rejects(
+        identraAvatarUtils.fetchAndValidateIdentraAvatar({
+          avatarUrl: `${ISSUER_URL}/api/v1/avatars/usr_early_cancel`,
+          issuerUrl: ISSUER_URL,
+          allowInsecureRequests: false,
+          fetchFn: async () => responseFactory(stream),
+        }),
+        (err: unknown) =>
+          err instanceof identraAvatarUtils.IdentraAvatarError &&
+          err.statusCode === expectedStatus,
+      )
+      assert.equal(
+        cancelled,
+        true,
+        `Early ${expectedStatus} rejection must cancel unread response.body`,
+      )
+    }
+
+    await assertEarlyRejectCancels(
+      (stream) => new Response(stream, { status: 500 }),
+      502,
+    )
+    await assertEarlyRejectCancels(
+      (stream) =>
+        new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'image/svg+xml' },
+        }),
+      400,
+    )
+    await assertEarlyRejectCancels(
+      (stream) =>
+        new Response(stream, {
+          status: 200,
+          headers: {
+            'content-type': 'image/png',
+            'content-length': String(400 * 1024),
+          },
+        }),
+      400,
+    )
+
+    // 13h. Conditional unfreeze CAS in reconcileIdentraRevocations (#12)
+    await loginFresh('usr_rec_cas_01', 'rec-cas@example.com', 'ses_rec_cas_01')
+    await h.db
+      .prepare(
+        "UPDATE identra_identity_links SET status='frozen', last_security_version=2 WHERE issuer=? AND subject='usr_rec_cas_01'",
+      )
+      .bind(ISSUER_URL)
+      .run()
+
+    provider.setRevocationHandler(async () => {
+      // Simulate a concurrent security webhook advancing the frozen link before unfreeze writes
+      await h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='frozen', last_security_version=6 WHERE issuer=? AND subject='usr_rec_cas_01'",
+        )
+        .bind(ISSUER_URL)
+        .run()
+      return Response.json({
+        checkedAt: new Date().toISOString(),
+        subjects: [
+          {
+            sub: 'usr_rec_cas_01',
+            frozen: false,
+            deletionRequested: false,
+            securityVersion: 5,
+            revokedBefore: null,
+          },
+        ],
+        sessions: [],
+      })
+    })
+    const casReport = await reconcileIdentraRevocations(h.db, {
+      encryptionSecret: h.storageSecret,
+      portalOrigin: PORTAL_ORIGIN,
+      fetch: provider.mockFetch,
+    })
+    assert.equal(casReport.unfrozenCount, 0)
+    const casLinkAfter = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_rec_cas_01',
+    )
+    assert.equal(casLinkAfter?.status, 'frozen')
+    assert.equal(casLinkAfter?.lastSecurityVersion, 6)
+
+    // Direct conditional updateIdentraIdentityLinkStatus rejects stale version and succeeds on match
+    assert.equal(
+      await identraPlatform.updateIdentraIdentityLinkStatus(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_rec_cas_01',
+        status: 'active',
+        securityVersion: 7,
+        expectedStatus: 'frozen',
+        expectedSecurityVersion: 2,
+      }),
+      false,
+    )
+    assert.equal(
+      await identraPlatform.updateIdentraIdentityLinkStatus(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_rec_cas_01',
+        status: 'active',
+        securityVersion: 7,
+        expectedStatus: 'frozen',
+        expectedSecurityVersion: 6,
+      }),
+      true,
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_rec_cas_01',
+        )
+      )?.status,
+      'active',
+    )
+  } finally {
+    await h.dispose()
+  }
+})
+
+/* ========================================================================== */
+/* 14. Frontend & Middleware UX Regressions (#13-#15)                         */
+/* ========================================================================== */
+
+test('14. Frontend regressions: complete.vue blocks submit while sending code (#13), CloudIdentraConnection shows error + retry (#14), and platform.global.ts + signin.vue separate sso=manual from logged_out=1 (#15)', async () => {
+  const AsyncFunction = Object.getPrototypeOf(async function () {})
+    .constructor as new (
+    ...args: string[]
+  ) => (...values: unknown[]) => Promise<Record<string, unknown>>
+
+  // 14a. Minor #13: complete.vue canSubmit blocked while sendingClaimCode || sendingSecondCode
+  const completeSfc = readFileSync(
+    new URL(
+      '../apps/cloud/app/pages/auth/identra/complete.vue',
+      import.meta.url,
+    ),
+    'utf8',
+  )
+  const completeScript = completeSfc
+    .split('<script setup lang="ts">')[1]!
+    .split('</script>')[0]!
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\s*$/gm, '')
+  const completeJs = ts.transpileModule(completeScript, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText
+
+  const mountComplete = async (infoPayload: Record<string, unknown>) => {
+    let resolveSendCode: (() => void) | null = null
+    let submitCalls = 0
+    let mountCb: (() => void) | null = null
+
+    const deps = {
+      ref,
+      computed,
+      watch,
+      onMounted: (fn: () => void) => {
+        mountCb = fn
+      },
+      onBeforeUnmount: () => {},
+      isIdentraErrorCode: identraContracts.isIdentraErrorCode,
+      normalizeIdentraButtonLabel: identraContracts.normalizeIdentraButtonLabel,
+      accountError,
+      identraError,
+      useI18n: () => ({ t: (key: string) => key }),
+      useRoute: () => ({ query: { token: 'ob_send_race_01' } }),
+      useSeoMeta: () => {},
+      useCloudCodeCooldown: () => ({ remaining: ref(0), start: () => {} }),
+      sanitizeIdentraReturnTo: sanitizeClientIdentraReturnTo,
+      navigateTo: async () => {},
+      $fetch: async (url: string) => {
+        if (url.startsWith('/api/auth/identra/onboarding/ob_')) {
+          return infoPayload
+        }
+        if (url === '/api/auth/identra/onboarding/send-code') {
+          return new Promise<Record<string, unknown>>((resolve) => {
+            resolveSendCode = () => resolve({ ok: true })
+          })
+        }
+        if (url === '/api/auth/identra/complete-onboarding') {
+          submitCalls += 1
+          return { ok: true, redirectTo: '/workspace' }
+        }
+        throw new Error(`Unexpected fetch ${url}`)
+      },
+    }
+
+    const exports = new Function(
+      ...Object.keys(deps),
+      `${completeJs}\nreturn { info, password, emailCode, secondFactorCode, sendingClaimCode, sendingSecondCode, canSubmit, sendOnboardingCode, submit }`,
+    )(...Object.values(deps)) as {
+      info: { value: unknown }
+      password: { value: string }
+      emailCode: { value: string }
+      secondFactorCode: { value: string }
+      sendingClaimCode: { value: boolean }
+      sendingSecondCode: { value: boolean }
+      canSubmit: { value: boolean }
+      sendOnboardingCode: (
+        purpose: 'claim_email' | 'email_2fa',
+      ) => Promise<void>
+      submit: () => Promise<void>
+    }
+
+    mountCb!()
+    await nextTick()
+    await new Promise((r) => setImmediate(r))
+    return {
+      ...exports,
+      resolveSendCode: () => resolveSendCode?.(),
+      getSubmitCalls: () => submitCalls,
+    }
+  }
+
+  // Passwordless claim: canSubmit blocked while sendingClaimCode is true
+  const pwlessView = await mountComplete({
+    mode: 'claim',
+    buttonLabel: 'Uniiem ID',
+    externalEmail: 'pwless@example.com',
+    externalEmailVerified: true,
+    externalName: 'User',
+    externalAvatarUrl: null,
+    existingEmail: 'pwless@example.com',
+    hasPassword: false,
+    twoFactorEnabled: false,
+    emailTwoFactorEnabled: false,
+    preferredTwoFactorMethod: null,
+    returnTo: '/workspace',
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  })
+  pwlessView.emailCode.value = '123456'
+  assert.equal(pwlessView.canSubmit.value, true)
+  const claimSendPromise = pwlessView.sendOnboardingCode('claim_email')
+  assert.equal(pwlessView.sendingClaimCode.value, true)
+  assert.equal(pwlessView.canSubmit.value, false)
+  await pwlessView.submit()
+  assert.equal(
+    pwlessView.getSubmitCalls(),
+    0,
+    'submit() must be blocked while claim_email code is being sent',
+  )
+  pwlessView.resolveSendCode()
+  await claimSendPromise
+  assert.equal(pwlessView.sendingClaimCode.value, false)
+  assert.equal(pwlessView.canSubmit.value, true)
+
+  // Password + email 2FA claim: canSubmit blocked while sendingSecondCode is true
+  const email2faView = await mountComplete({
+    mode: 'claim',
+    buttonLabel: 'Uniiem ID',
+    externalEmail: 'email2fa@example.com',
+    externalEmailVerified: true,
+    externalName: 'User',
+    externalAvatarUrl: null,
+    existingEmail: 'email2fa@example.com',
+    hasPassword: true,
+    twoFactorEnabled: false,
+    emailTwoFactorEnabled: true,
+    preferredTwoFactorMethod: 'email',
+    returnTo: '/workspace',
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  })
+  email2faView.password.value = 'ValidPass!2026'
+  email2faView.secondFactorCode.value = '654321'
+  assert.equal(email2faView.canSubmit.value, true)
+  const secondSendPromise = email2faView.sendOnboardingCode('email_2fa')
+  assert.equal(email2faView.sendingSecondCode.value, true)
+  assert.equal(email2faView.canSubmit.value, false)
+  await email2faView.submit()
+  assert.equal(
+    email2faView.getSubmitCalls(),
+    0,
+    'submit() must be blocked while email_2fa code is being sent',
+  )
+  email2faView.resolveSendCode()
+  await secondSendPromise
+  assert.equal(email2faView.sendingSecondCode.value, false)
+  assert.equal(email2faView.canSubmit.value, true)
+
+  // 14b. Minor #14: CloudIdentraConnection stays visible on loadError and supports retry
+  const connSfc = readFileSync(
+    new URL(
+      '../apps/cloud/app/components/CloudIdentraConnection.vue',
+      import.meta.url,
+    ),
+    'utf8',
+  )
+  assert.match(connSfc, /v-if="loadError \|\| \(retrying && !linkStatus\)"/)
+  assert.match(connSfc, /@click="retryLoad"/)
+  assert.match(connSfc, /\$t\('cloud\.messages\.retry'\)/)
+  assert.match(connSfc, /v-else-if="linkStatus"/)
+
+  const connScript = connSfc
+    .split('<script setup lang="ts">')[1]!
+    .split('</script>')[0]!
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\s*$/gm, '')
+  const connJs = ts.transpileModule(connScript, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText
+
+  const linkStatusRef = ref<Record<string, unknown> | null>(null)
+  const loadErrorRef = ref<Error | null>(new Error('Service unavailable'))
+  let resolveRefresh: (() => void) | null = null
+  let refreshCalls = 0
+  const connDeps = {
+    ref,
+    computed,
+    watch,
+    onMounted: () => {},
+    defineProps: () => ({}),
+    normalizeIdentraButtonLabel: identraContracts.normalizeIdentraButtonLabel,
+    trimTrailingSlashes,
+    accountError,
+    identraError,
+    useI18n: () => ({ t: (key: string) => key, locale: ref('en') }),
+    useRoute: () => ({ query: {} }),
+    useToast: () => ({ add: () => {} }),
+    usePortalIdentity: () => ref({ id: 42 }),
+    useFetch: async () => ({
+      data: linkStatusRef,
+      error: loadErrorRef,
+      refresh: () => {
+        refreshCalls += 1
+        loadErrorRef.value = null
+        return new Promise<void>((resolve) => {
+          resolveRefresh = () => {
+            linkStatusRef.value = {
+              configured: true,
+              enabled: true,
+              mode: 'optional',
+              buttonLabel: 'Uniiem ID',
+              linked: false,
+              status: null,
+              externalEmail: null,
+              externalEmailVerified: false,
+              externalName: null,
+              externalAvatarUrl: null,
+              linkedAt: null,
+              accountPortalUrl: null,
+              canUnlink: false,
+              unlinkBlockedReason: null,
+              hasLocalPassword: true,
+            }
+            resolve()
+          }
+        })
+      },
+    }),
+    refreshNuxtData: async () => {},
+    identraLinkHref: (path: string) => path,
+    $fetch: async () => ({}),
+  }
+
+  const connState = (await new AsyncFunction(
+    ...Object.keys(connDeps),
+    `${connJs}\nreturn { visible, loadError, retrying, retryLoad, linkStatus }`,
+  )(...Object.values(connDeps))) as {
+    visible: { value: boolean }
+    loadError: { value: Error | null }
+    retrying: { value: boolean }
+    retryLoad: () => Promise<void>
+    linkStatus: { value: Record<string, unknown> | null }
+  }
+
+  assert.equal(
+    connState.visible.value,
+    true,
+    'Card must remain visible when loadError is set even with null linkStatus',
+  )
+  const retryPromise = connState.retryLoad()
+  assert.equal(refreshCalls, 1)
+  assert.equal(connState.retrying.value, true)
+  assert.equal(
+    connState.visible.value,
+    true,
+    'Card must stay visible without flicker while retry refresh is in flight',
+  )
+  resolveRefresh!()
+  await retryPromise
+  assert.equal(connState.retrying.value, false)
+  assert.equal(connState.visible.value, true)
+
+  // 14c. Minor #15: platform.global.ts redirects / to /signin?sso=manual (not logged_out=1),
+  //      and signin.vue suppresses auto-redirect on sso=manual without setting isLoggedOut
+  const middlewareSource = readFileSync(
+    new URL('../apps/cloud/app/middleware/platform.global.ts', import.meta.url),
+    'utf8',
+  ).replace(/^import[\s\S]*?from ['"][^'"]+['"]\s*$/gm, '')
+  const middlewareJs = ts.transpileModule(middlewareSource, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText
+
+  let navigatedTarget: unknown = null
+  let navigatedOpts: unknown = null
+  const middlewareMod: {
+    exports: { default?: (to: unknown) => Promise<unknown> }
+  } = { exports: {} }
+  new Function(
+    'exports',
+    'defineNuxtRouteMiddleware',
+    'purchaseReturnPath',
+    'useEntryContext',
+    'useState',
+    'useCloudRequestURL',
+    'useRequestFetch',
+    'usePortalIdentity',
+    'navigateTo',
+    'abortNavigation',
+    'createError',
+    middlewareJs,
+  )(
+    middlewareMod.exports,
+    (fn: (to: unknown) => Promise<unknown>) => fn,
+    purchaseReturnPath,
+    () => ref(null),
+    () => ref(null),
+    () => new URL('https://app.chronoframe.art/'),
+    () => async () => ({ authenticated: false, user: null }),
+    () => ref(null),
+    (target: unknown, opts: unknown) => {
+      navigatedTarget = target
+      navigatedOpts = opts
+      return target
+    },
+    () => {},
+    (e: unknown) => e,
+  )
+  await middlewareMod.exports.default!({
+    path: '/',
+    fullPath: '/',
+    query: {},
+  })
+  assert.deepEqual(navigatedTarget, {
+    path: '/signin',
+    query: { sso: 'manual' },
+  })
+  assert.deepEqual(navigatedOpts, { redirectCode: 302 })
+
+  const signinSfc = readFileSync(
+    new URL('../apps/cloud/app/pages/signin.vue', import.meta.url),
+    'utf8',
+  )
+  const signinScript = signinSfc
+    .split('<script setup lang="ts">')[1]!
+    .split('</script>')[0]!
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"]\s*$/gm, '')
+  const signinJs = ts.transpileModule(signinScript, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText
+
+  const evalSignin = async (query: Record<string, string>) => {
+    const deps = {
+      ref,
+      nextTick,
+      accountError,
+      defaultTwoFactorMethod: (methods: string[], fallback: string | null) =>
+        fallback ?? methods[0] ?? null,
+      useI18n: () => ({ t: (key: string) => key }),
+      useCloudAuthDestination: () => ({
+        destination: ref('/workspace'),
+        authLink: (path: string) => path,
+      }),
+      useFetch: async () => ({
+        data: ref({
+          enabled: true,
+          emailEnabled: true,
+          identraSso: {
+            enabled: true,
+            mode: 'primary',
+            buttonLabel: 'Uniiem ID',
+          },
+        }),
+      }),
+      useSeoMeta: () => {},
+      useRoute: () => ({ query }),
+      onMounted: () => {},
+      useCloudCodeCooldown: () => ({ remaining: ref(0), start: () => {} }),
+      useCloudAccount: () => ({ signIn: { passkey: async () => ({}) } }),
+      $fetch: async () => ({}),
+      navigateTo: async () => {},
+    }
+    return (await new AsyncFunction(
+      ...Object.keys(deps),
+      `${signinJs}\nreturn { isLoggedOut, isManualSso, shouldAutoRedirectIdentra, showLocalLogin }`,
+    )(...Object.values(deps))) as {
+      isLoggedOut: boolean
+      isManualSso: boolean
+      shouldAutoRedirectIdentra: () => boolean
+      showLocalLogin: () => boolean
+    }
+  }
+
+  const freshVisit = await evalSignin({})
+  assert.equal(freshVisit.shouldAutoRedirectIdentra(), true)
+  assert.equal(freshVisit.isLoggedOut, false)
+  assert.equal(freshVisit.isManualSso, false)
+
+  const manualVisit = await evalSignin({ sso: 'manual' })
+  assert.equal(manualVisit.shouldAutoRedirectIdentra(), false)
+  assert.equal(manualVisit.isManualSso, true)
+  assert.equal(
+    manualVisit.isLoggedOut,
+    false,
+    'sso=manual must suppress auto-redirect without triggering signedOutNotice',
+  )
+
+  const loggedOutVisit = await evalSignin({ logged_out: '1' })
+  assert.equal(loggedOutVisit.shouldAutoRedirectIdentra(), false)
+  assert.equal(loggedOutVisit.isLoggedOut, true)
+  assert.equal(loggedOutVisit.isManualSso, false)
 })

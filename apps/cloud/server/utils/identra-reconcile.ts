@@ -2,6 +2,7 @@ import { MAX_REVOCATION_CHECK_BATCH_SIZE } from '@uniiem/identra/constants'
 import type { PlatformD1 } from '@chronoframe/platform'
 import {
   identraSsoRuntimeConfig,
+  invalidateIdentraPendingOnboardingBySubject,
   listActiveIdentraSessionsForReconciliation,
   listIdentraLinksForReconciliation,
   pruneIdentraTransientRows,
@@ -191,6 +192,28 @@ export async function reconcileIdentraRevocations(
         continue
       }
       if (state.deletionRequested || state.frozen) {
+        if (link) {
+          const applied = await updateIdentraIdentityLinkStatus(db, {
+            issuer: runtime.issuerUrl,
+            subject: state.sub,
+            status: 'frozen',
+            securityVersion: state.securityVersion,
+            maxCurrentSecurityVersion: state.securityVersion,
+            nowIso,
+          })
+          if (!applied) {
+            continue
+          }
+          if (link.status !== 'frozen') {
+            frozenCount += 1
+          }
+        }
+        await invalidateIdentraPendingOnboardingBySubject(
+          db,
+          runtime.issuerUrl,
+          state.sub,
+          { nowIso },
+        )
         revokedSessions += await revokeIdentraSessionsBySubject(
           db,
           runtime.issuerUrl,
@@ -201,21 +224,6 @@ export async function reconcileIdentraRevocations(
             db,
             link.userId,
           )
-          if (
-            link.status !== 'frozen' ||
-            state.securityVersion > link.lastSecurityVersion
-          ) {
-            await updateIdentraIdentityLinkStatus(db, {
-              issuer: runtime.issuerUrl,
-              subject: state.sub,
-              status: 'frozen',
-              securityVersion: state.securityVersion,
-              nowIso,
-            })
-            if (link.status !== 'frozen') {
-              frozenCount += 1
-            }
-          }
         }
         continue
       }
@@ -225,14 +233,18 @@ export async function reconcileIdentraRevocations(
         link.status === 'frozen' &&
         state.securityVersion > link.lastSecurityVersion
       ) {
-        await updateIdentraIdentityLinkStatus(db, {
+        const unfrozen = await updateIdentraIdentityLinkStatus(db, {
           issuer: runtime.issuerUrl,
           subject: state.sub,
           status: 'active',
           securityVersion: state.securityVersion,
+          expectedStatus: 'frozen',
+          expectedSecurityVersion: link.lastSecurityVersion,
           nowIso,
         })
-        unfrozenCount += 1
+        if (unfrozen) {
+          unfrozenCount += 1
+        }
       } else if (link && state.securityVersion > link.lastSecurityVersion) {
         await updateIdentraIdentityLinkProfile(db, {
           issuer: runtime.issuerUrl,
@@ -245,11 +257,18 @@ export async function reconcileIdentraRevocations(
       if (state.revokedBefore) {
         const cutoffMs = Date.parse(state.revokedBefore)
         if (Number.isFinite(cutoffMs)) {
+          const cutoffIso = new Date(cutoffMs).toISOString()
+          await invalidateIdentraPendingOnboardingBySubject(
+            db,
+            runtime.issuerUrl,
+            state.sub,
+            { createdBeforeIso: cutoffIso, nowIso },
+          )
           revokedSessions += await revokeIdentraSessionsCreatedBefore(
             db,
             runtime.issuerUrl,
             state.sub,
-            new Date(cutoffMs).toISOString(),
+            cutoffIso,
           )
         }
       }

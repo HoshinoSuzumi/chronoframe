@@ -14,6 +14,7 @@ import {
   resolveIdentraAllowInsecure,
   resolveIdentraEncryptionSecret,
   sanitizeIdentraReturnTo,
+  setIdentraTxBindingCookie,
 } from '../../../utils/identra'
 
 export default defineIdentraHandler(async (event) => {
@@ -73,6 +74,7 @@ export default defineIdentraHandler(async (event) => {
         allowedReturnToOrigins: [config.portalOrigin],
         transactionTtlSeconds: DEFAULT_TRANSACTION_TTL_SECONDS,
       })
+    const txBindingSecret = config.secret?.trim() || encryptionSecret
     await createIdentraAuthTx(db, {
       state: transaction.state,
       purpose: 'link',
@@ -82,6 +84,11 @@ export default defineIdentraHandler(async (event) => {
       initiatorUserId: session.userId,
       createdAt: new Date(transaction.createdAt * 1000),
       expiresAt: new Date(transaction.expiresAt * 1000),
+    })
+    await setIdentraTxBindingCookie(event, txBindingSecret, {
+      state: transaction.state,
+      purpose: 'link',
+      maxAgeSeconds: DEFAULT_TRANSACTION_TTL_SECONDS,
     })
     return sendRedirect(event, authorizationUrl, 302)
   } catch {

@@ -1,8 +1,7 @@
+import type { D1Statement } from '@chronoframe/platform'
 import {
+  hasIdentraProcessedEvent,
   identraSsoRuntimeConfig,
-  recordIdentraProcessedEvent,
-  revokeIdentraSessionsBySid,
-  revokeIdentraSessionsBySubject,
 } from '@chronoframe/platform/identra-sso'
 import {
   defineEventHandler,
@@ -62,66 +61,143 @@ async function readBoundedWebRequest(
 }
 
 export default defineEventHandler(async (event) => {
-  // OIDC Back-Channel Logout 1.0 §2.8: emit no-store + no-cache BEFORE any parsing/verification (both 200 and 400).
+  // OIDC Back-Channel Logout 1.0 §2.8: emit no-store + no-cache BEFORE any parsing/verification (both 200 and 400/503).
   setResponseHeader(event, 'Cache-Control', 'no-store')
   setResponseHeader(event, 'Pragma', 'no-cache')
 
+  let db: ReturnType<typeof platformDatabase>
+  let runtime: Awaited<ReturnType<typeof identraSsoRuntimeConfig>>
+  const config = useRuntimeConfig(event).platform
+  const cfEnv = event.context.cloudflare?.env as
+    | Record<string, unknown>
+    | undefined
+
   try {
-    const config = useRuntimeConfig(event).platform
-    const db = platformDatabase(event)
-    const cfEnv = event.context.cloudflare?.env as
-      | Record<string, unknown>
-      | undefined
-    const runtime = await identraSsoRuntimeConfig(
+    db = platformDatabase(event)
+    runtime = await identraSsoRuntimeConfig(
       db,
       resolveIdentraEncryptionSecret(config, cfEnv),
     )
-    if (!runtime.isRuntimeConfigured) {
-      setResponseStatus(event, 400)
-      return { ok: false, error: 'sso_disabled' }
-    }
+  } catch {
+    setResponseHeader(event, 'Cache-Control', 'no-store')
+    setResponseHeader(event, 'Pragma', 'no-cache')
+    setResponseStatus(event, 503)
+    return { ok: false, error: 'service_unavailable' }
+  }
 
+  if (!runtime.isRuntimeConfigured) {
+    setResponseStatus(event, 400)
+    return { ok: false, error: 'sso_disabled' }
+  }
+
+  let verified: Awaited<
+    ReturnType<
+      Awaited<
+        ReturnType<typeof getIdentraClient>
+      >['verifyBackchannelLogoutRequest']
+    >
+  >
+  try {
     const client = await getIdentraClient(runtime, {
       portalOrigin: config.portalOrigin,
       allowInsecureEnv: resolveIdentraAllowInsecure(config, cfEnv),
       cfEnv,
     })
-
     const boundedRequest = await readBoundedWebRequest(
       toWebRequest(event),
       MAX_BCL_BODY_BYTES,
     )
-    const verified = await client.verifyBackchannelLogoutRequest(boundedRequest)
+    verified = await client.verifyBackchannelLogoutRequest(boundedRequest)
+  } catch {
+    setResponseHeader(event, 'Cache-Control', 'no-store')
+    setResponseHeader(event, 'Pragma', 'no-cache')
+    setResponseStatus(event, 400)
+    return { ok: false, error: 'invalid_logout_token' }
+  }
 
-    const { inserted } = await recordIdentraProcessedEvent(db, {
-      eventId: `bcl:${verified.jti}`,
-      eventType: 'backchannel_logout',
-      issuer: runtime.issuerUrl,
-    })
-    if (!inserted) {
+  const eventId = `bcl:${verified.jti}`
+  try {
+    if (await hasIdentraProcessedEvent(db, eventId)) {
       return { ok: true, deduplicated: true }
     }
 
+    const statements: D1Statement[] = []
     if (verified.sessionId) {
-      await revokeIdentraSessionsBySid(
-        db,
-        runtime.issuerUrl,
-        verified.sessionId,
-        verified.subject ?? null,
-      )
+      if (verified.subject) {
+        statements.push(
+          db
+            .prepare(
+              'DELETE FROM platform_auth_sessions WHERE id IN (SELECT session_id FROM identra_session_meta WHERE issuer=? AND identra_sid=? AND subject=?)',
+            )
+            .bind(runtime.issuerUrl, verified.sessionId, verified.subject),
+          db
+            .prepare(
+              'DELETE FROM identra_session_meta WHERE issuer=? AND identra_sid=? AND subject=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+            )
+            .bind(runtime.issuerUrl, verified.sessionId, verified.subject),
+        )
+      } else {
+        statements.push(
+          db
+            .prepare(
+              'DELETE FROM platform_auth_sessions WHERE id IN (SELECT session_id FROM identra_session_meta WHERE issuer=? AND identra_sid=?)',
+            )
+            .bind(runtime.issuerUrl, verified.sessionId),
+          db
+            .prepare(
+              'DELETE FROM identra_session_meta WHERE issuer=? AND identra_sid=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+            )
+            .bind(runtime.issuerUrl, verified.sessionId),
+        )
+      }
     } else if (verified.subject) {
-      await revokeIdentraSessionsBySubject(
-        db,
-        runtime.issuerUrl,
-        verified.subject,
+      statements.push(
+        db
+          .prepare(
+            'DELETE FROM platform_auth_sessions WHERE id IN (SELECT session_id FROM identra_session_meta WHERE issuer=? AND subject=?)',
+          )
+          .bind(runtime.issuerUrl, verified.subject),
+        db
+          .prepare(
+            'DELETE FROM identra_session_meta WHERE issuer=? AND subject=? AND NOT EXISTS (SELECT 1 FROM platform_auth_sessions s WHERE s.id=identra_session_meta.session_id)',
+          )
+          .bind(runtime.issuerUrl, verified.subject),
       )
+    }
+
+    // Commit session revocation and processed-event marker atomically so failed
+    // revocations never leave a completion marker that suppresses redelivery.
+    statements.push(
+      db
+        .prepare(
+          'INSERT INTO identra_processed_events(event_id,event_type,issuer,processed_at) VALUES(?,?,?,?)',
+        )
+        .bind(
+          eventId,
+          'backchannel_logout',
+          runtime.issuerUrl,
+          new Date().toISOString(),
+        ),
+    )
+
+    try {
+      await db.batch(statements)
+    } catch (error) {
+      try {
+        if (await hasIdentraProcessedEvent(db, eventId)) {
+          return { ok: true, deduplicated: true }
+        }
+      } catch {
+        // Fall through to 503 retry response.
+      }
+      throw error
     }
 
     return { ok: true }
   } catch {
     setResponseHeader(event, 'Cache-Control', 'no-store')
     setResponseHeader(event, 'Pragma', 'no-cache')
-    setResponseStatus(event, 400)
-    return { ok: false, error: 'invalid_logout_token' }
+    setResponseStatus(event, 503)
+    return { ok: false, error: 'service_unavailable' }
   }
 })

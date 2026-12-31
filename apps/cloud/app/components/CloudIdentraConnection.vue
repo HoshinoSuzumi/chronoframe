@@ -64,6 +64,7 @@ const callbackErrorCode = ref(
     : '',
 )
 
+const retrying = ref(false)
 const linking = ref(false)
 const syncingAvatar = ref(false)
 const unlinkOpen = ref(false)
@@ -83,7 +84,9 @@ const visible = computed(() =>
     linkStatus.value?.configured ||
     linkStatus.value?.linked ||
     callbackLinked.value ||
-    callbackErrorCode.value,
+    callbackErrorCode.value ||
+    loadError.value ||
+    retrying.value,
   ),
 )
 
@@ -142,6 +145,16 @@ onMounted(() => {
     )
   }
 })
+
+async function retryLoad() {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    await refresh()
+  } finally {
+    retrying.value = false
+  }
+}
 
 function startLink() {
   if (linking.value || !linkStatus.value?.enabled) return
@@ -252,9 +265,9 @@ async function confirmUnlink() {
         <div class="cf-identra-intro-title">
           <h2>
             {{
-              linkStatus?.linked
-                ? buttonLabel
-                : $t('cloud.identra.linkHeading', { label: buttonLabel })
+              linkStatus && !linkStatus.linked
+                ? $t('cloud.identra.linkHeading', { label: buttonLabel })
+                : buttonLabel
             }}
           </h2>
           <CfBadge
@@ -277,7 +290,7 @@ async function confirmUnlink() {
             {{ $t('cloud.identra.status.revoked') }}
           </UBadge>
           <CfBadge
-            v-else
+            v-else-if="linkStatus"
             tone="neutral"
           >
             {{ $t('cloud.identra.status.unlinked') }}
@@ -297,13 +310,24 @@ async function confirmUnlink() {
     </div>
 
     <div class="cf-settings-body cf-identra-body">
-      <p
-        v-if="loadError"
-        class="cf-error-message"
-        role="alert"
+      <CfAlert
+        v-if="loadError || (retrying && !linkStatus)"
+        tone="error"
       >
         {{ $t('cloud.identra.loadFailed', { label: buttonLabel }) }}
-      </p>
+        <template #actions>
+          <CfButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            :loading="retrying"
+            :disabled="retrying"
+            @click="retryLoad"
+          >
+            {{ $t('cloud.messages.retry') }}
+          </CfButton>
+        </template>
+      </CfAlert>
 
       <CfAlert
         v-if="callbackLinked && !actionFeedback"

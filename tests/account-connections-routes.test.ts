@@ -2,9 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { resolveIdentraEncryptionSecret } from '../apps/cloud/server/utils/identra.ts'
 const require = createRequire(import.meta.url),
   ts = require('typescript')
-type Event = { origin?: string; body?: unknown }
+type Event = {
+  origin?: string
+  body?: unknown
+  context?: { cloudflare?: { env?: Record<string, unknown> } }
+}
 async function handler(name: string, deps: Record<string, unknown>) {
   const source = (
     await readFile(
@@ -33,6 +38,8 @@ test('connected-account routes use session ownership, canonical origins and fres
     createdAt = Date.now(),
     reads = 0,
     writes = 0
+  const seenReadIdentraKeys: string[] = []
+  const seenWriteIdentraKeys: string[] = []
   const config = {
     portalOrigin: 'https://app.chronoframe.art',
     storageSecret: 'fixture-secret',
@@ -51,12 +58,15 @@ test('connected-account routes use session ownership, canonical origins and fres
       return { userId: 42 }
     },
     platformDatabase: () => ({}),
+    resolveIdentraEncryptionSecret,
     accountConnections: async (
       _db: unknown,
       _secret: string,
       userId: number,
+      identraSecret?: string,
     ) => {
       assert.equal(userId, 42)
+      seenReadIdentraKeys.push(identraSecret ?? '')
       reads++
       return { providers: [], accounts: [] }
     },
@@ -75,9 +85,11 @@ test('connected-account routes use session ownership, canonical origins and fres
       _secret: string,
       userId: number,
       id: unknown,
+      identraSecret?: string,
     ) => {
       assert.equal(userId, 42)
       assert.equal(id, '5')
+      seenWriteIdentraKeys.push(identraSecret ?? '')
       writes++
       return true
     },
@@ -99,6 +111,21 @@ test('connected-account routes use session ownership, canonical origins and fres
     providers: [],
     accounts: [],
   })
+  assert.deepEqual(seenReadIdentraKeys, ['fixture-secret'])
+  assert.deepEqual(
+    await read({
+      context: {
+        cloudflare: {
+          env: { NUXT_PLATFORM_IDENTRA_ENCRYPTION_KEY: '  cf-identra-key  ' },
+        },
+      },
+    }),
+    {
+      providers: [],
+      accounts: [],
+    },
+  )
+  assert.deepEqual(seenReadIdentraKeys, ['fixture-secret', 'cf-identra-key'])
   await assert.rejects(
     remove({ origin: 'https://evil.example.com', body: { id: '5' } }),
     { statusCode: 403 },
@@ -123,5 +150,18 @@ test('connected-account routes use session ownership, canonical origins and fres
     }),
     { success: true },
   )
-  assert.equal(writes, 1)
+  assert.deepEqual(
+    await remove({
+      origin: config.portalOrigin,
+      body: { id: '5' },
+      context: {
+        cloudflare: {
+          env: { NUXT_PLATFORM_IDENTRA_ENCRYPTION_KEY: '  cf-identra-key  ' },
+        },
+      },
+    }),
+    { success: true },
+  )
+  assert.equal(writes, 2)
+  assert.deepEqual(seenWriteIdentraKeys, ['fixture-secret', 'cf-identra-key'])
 })
