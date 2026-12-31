@@ -8670,6 +8670,238 @@ test('18. Provider-verified reconciliation and callback heal legacy grant.revoke
       )?.status,
       'revoked',
     )
+
+    // 18f. Reconcile TOCTOU regression: grant fence (`revokedBefore`) MUST be written
+    // BEFORE `healGrantRevokedIdentraIdentityLink` activates the link, so a callback
+    // initiated between the old fence and the new `revokedBefore` cutoff leaves no
+    // surviving session when reconciliation pauses after writing the fence and before healing.
+    await loginSub(
+      'usr_heal_toctou',
+      'heal-toctou@example.com',
+      'ses_h13_init',
+      2,
+    )
+    const toctouNowMs = Date.now()
+    const tOldFence = new Date(toctouNowMs - 180_000).toISOString()
+    const tBetween = new Date(toctouNowMs - 120_000).toISOString()
+    const tNewCutoff = new Date(toctouNowMs - 60_000).toISOString()
+    const toctouLinkRow = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_heal_toctou',
+    )
+    assert.ok(toctouLinkRow)
+    await h.db.batch([
+      identraPlatform.prepareIdentraGrantRevocationFence(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_toctou',
+        tOldFence,
+      ),
+      h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+        )
+        .bind(tOldFence, ISSUER_URL, 'usr_heal_toctou'),
+      h.db
+        .prepare('DELETE FROM platform_auth_sessions WHERE user_id=?')
+        .bind(toctouLinkRow.userId),
+    ])
+
+    // Prepare an in-flight OIDC callback initiated between `tOldFence` and `tNewCutoff`
+    const pausedCbJar = new CookieJar()
+    const pausedCbStart = await h.request('/api/auth/identra/login', {
+      jar: pausedCbJar,
+    })
+    const pausedCbAuthUrl = pausedCbStart.headers.get('location')!
+    const pausedCbState = new URL(pausedCbAuthUrl).searchParams.get('state')!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(tBetween, pausedCbState)
+      .run()
+    const pausedCbUrl = provider.authorize(pausedCbAuthUrl, {
+      sub: 'usr_heal_toctou',
+      email: 'heal-toctou@example.com',
+      emailVerified: true,
+      sid: 'ses_h13_mid_cutoff',
+      securityVersion: 2,
+    })
+
+    // Also prepare a second in-flight callback initiated at `tBetween` to verify
+    // post-heal rejection against the persisted `tNewCutoff` fence
+    const postHealStaleJar = new CookieJar()
+    const postHealStaleStart = await h.request('/api/auth/identra/login', {
+      jar: postHealStaleJar,
+    })
+    const postHealStaleAuthUrl = postHealStaleStart.headers.get('location')!
+    const postHealStaleState = new URL(postHealStaleAuthUrl).searchParams.get(
+      'state',
+    )!
+    await h.db
+      .prepare('UPDATE identra_auth_tx SET created_at=? WHERE state=?')
+      .bind(tBetween, postHealStaleState)
+      .run()
+    const postHealStaleUrl = provider.authorize(postHealStaleAuthUrl, {
+      sub: 'usr_heal_toctou',
+      email: 'heal-toctou@example.com',
+      emailVerified: true,
+      sid: 'ses_h13_post_heal_stale',
+      securityVersion: 2,
+    })
+
+    provider.setRevocationHandler((body) => {
+      const requested = new Set(
+        Array.isArray(body.subjects) ? (body.subjects as string[]) : [],
+      )
+      const subjects: Array<Record<string, unknown>> = []
+      if (requested.has('usr_heal_toctou')) {
+        subjects.push({
+          sub: 'usr_heal_toctou',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: tNewCutoff,
+        })
+      }
+      return Response.json({
+        checkedAt: new Date(toctouNowMs).toISOString(),
+        subjects,
+        sessions: [],
+      })
+    })
+
+    // Intercept reconciliation right BEFORE `healGrantRevokedIdentraIdentityLink`
+    // executes `UPDATE identra_identity_links` for `usr_heal_toctou`
+    let pausedBeforeHealRan = false
+    const pausedDb: typeof h.db = {
+      batch: (statements) => h.db.batch(statements),
+      prepare(query: string) {
+        const stmt = h.db.prepare(query)
+        if (
+          query.includes('UPDATE identra_identity_links') &&
+          query.includes("status='revoked'")
+        ) {
+          const wrapStmt = (target: typeof stmt): typeof stmt => ({
+            bind(...values: unknown[]) {
+              const bound = target.bind(...values)
+              if (values.includes('usr_heal_toctou')) {
+                return {
+                  bind: (...next: unknown[]) => wrapStmt(bound.bind(...next)),
+                  first: <T>() => bound.first<T>(),
+                  all: <T>() => bound.all<T>(),
+                  async run() {
+                    if (!pausedBeforeHealRan) {
+                      pausedBeforeHealRan = true
+                      // Assert fence was already written to `tNewCutoff` BEFORE heal ran
+                      const fenceBeforeHeal =
+                        await identraPlatform.getIdentraRevocationFence(
+                          h.db,
+                          ISSUER_URL,
+                          'usr_heal_toctou',
+                        )
+                      assert.equal(
+                        fenceBeforeHeal.grantRevokedAtMs,
+                        Date.parse(tNewCutoff),
+                        'Reconciliation must persist the new revokedBefore grant fence before healing the link',
+                      )
+                      // Complete callback started between `tOldFence` and `tNewCutoff` while paused
+                      const cbRes = await h.request(pausedCbUrl, {
+                        jar: pausedCbJar,
+                      })
+                      assert.equal(cbRes.status, 302)
+                      assert.equal(
+                        cbRes.headers.get('location'),
+                        '/signin?identra_error=account_revoked',
+                      )
+                      assert.equal(
+                        pausedCbJar.get('__Host-chronoframe-auth'),
+                        undefined,
+                      )
+                    }
+                    return bound.run()
+                  },
+                }
+              }
+              return bound
+            },
+            first: <T>() => target.first<T>(),
+            all: <T>() => target.all<T>(),
+            run: () => target.run(),
+          })
+          return wrapStmt(stmt)
+        }
+        return stmt
+      },
+    }
+
+    const toctouReconcileReport = await reconcileIdentraRevocations(pausedDb, {
+      encryptionSecret: h.storageSecret,
+      portalOrigin: PORTAL_ORIGIN,
+      now: toctouNowMs,
+      fetch: provider.mockFetch,
+    })
+    assert.equal(pausedBeforeHealRan, true)
+    assert.equal(toctouReconcileReport.healedCount, 1)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_toctou',
+        )
+      )?.status,
+      'active',
+    )
+    assert.equal(
+      await h.db
+        .prepare('SELECT id FROM platform_auth_sessions WHERE user_id=?')
+        .bind(toctouLinkRow.userId)
+        .first(),
+      null,
+      'Paused pre-cutoff callback must leave no surviving session',
+    )
+
+    // Even after heal activates the link, pre-cutoff callbacks remain blocked
+    const postHealStaleRes = await h.request(postHealStaleUrl, {
+      jar: postHealStaleJar,
+    })
+    assert.equal(postHealStaleRes.status, 302)
+    assert.equal(
+      postHealStaleRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(postHealStaleJar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      await h.db
+        .prepare('SELECT id FROM platform_auth_sessions WHERE user_id=?')
+        .bind(toctouLinkRow.userId)
+        .first(),
+      null,
+    )
+
+    // Fresh re-consent initiated AFTER `tNewCutoff` succeeds cleanly (even with older authTime)
+    const freshToctouJar = new CookieJar()
+    const freshToctouStart = await h.request('/api/auth/identra/login', {
+      jar: freshToctouJar,
+    })
+    const freshToctouRes = await h.request(
+      provider.authorize(freshToctouStart.headers.get('location')!, {
+        sub: 'usr_heal_toctou',
+        email: 'heal-toctou@example.com',
+        emailVerified: true,
+        sid: 'ses_h13_fresh_reconsent',
+        authTime: Math.floor(Date.parse(tOldFence) / 1000) - 3600,
+        securityVersion: 2,
+      }),
+      { jar: freshToctouJar },
+    )
+    assert.equal(freshToctouRes.status, 302)
+    assert.equal(freshToctouRes.headers.get('location'), '/workspace')
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: freshToctouJar.header() }),
+      }),
+    )
   } finally {
     await h.dispose()
   }

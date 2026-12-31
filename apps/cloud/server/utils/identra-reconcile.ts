@@ -278,6 +278,36 @@ export async function reconcileIdentraRevocations(
         continue
       }
 
+      const cutoffMs = state.revokedBefore
+        ? Date.parse(state.revokedBefore)
+        : Number.NaN
+      const cutoffIso = Number.isFinite(cutoffMs)
+        ? new Date(cutoffMs).toISOString()
+        : null
+
+      if (cutoffIso) {
+        // Persist grant-style initiation fence BEFORE activating/unfreezing the link
+        // so no callback initiated at or before `revokedBefore` can slip through the
+        // window between link activation and fence write, while fresh post-revocation
+        // re-consent reusing an active Identra session (`auth_time < revokedBefore`)
+        // still succeeds.
+        await prepareIdentraGrantRevocationFence(
+          db,
+          runtime.issuerUrl,
+          state.sub,
+          cutoffIso,
+        ).run()
+        if (link && state.securityVersion > link.lastSecurityVersion) {
+          await prepareIdentraSubjectVersionFence(
+            db,
+            runtime.issuerUrl,
+            state.sub,
+            state.securityVersion,
+            nowIso,
+          ).run()
+        }
+      }
+
       if (isGrantRevokedCandidate) {
         const healed = await healGrantRevokedIdentraIdentityLink(db, {
           issuer: runtime.issuerUrl,
@@ -303,41 +333,19 @@ export async function reconcileIdentraRevocations(
         }
       }
 
-      if (state.revokedBefore) {
-        const cutoffMs = Date.parse(state.revokedBefore)
-        if (Number.isFinite(cutoffMs)) {
-          const cutoffIso = new Date(cutoffMs).toISOString()
-          // Persist grant-style initiation fence so in-flight authorizations created
-          // before `revokedBefore` are rejected while fresh post-revocation re-consent
-          // reusing an active Identra session (`auth_time < revokedBefore`) still works.
-          await prepareIdentraGrantRevocationFence(
-            db,
-            runtime.issuerUrl,
-            state.sub,
-            cutoffIso,
-          ).run()
-          if (link && state.securityVersion > link.lastSecurityVersion) {
-            await prepareIdentraSubjectVersionFence(
-              db,
-              runtime.issuerUrl,
-              state.sub,
-              state.securityVersion,
-              nowIso,
-            ).run()
-          }
-          await invalidateIdentraPendingOnboardingBySubject(
-            db,
-            runtime.issuerUrl,
-            state.sub,
-            { createdBeforeIso: cutoffIso, nowIso },
-          )
-          revokedSessions += await revokeIdentraSessionsCreatedBefore(
-            db,
-            runtime.issuerUrl,
-            state.sub,
-            cutoffIso,
-          )
-        }
+      if (cutoffIso) {
+        await invalidateIdentraPendingOnboardingBySubject(
+          db,
+          runtime.issuerUrl,
+          state.sub,
+          { createdBeforeIso: cutoffIso, nowIso },
+        )
+        revokedSessions += await revokeIdentraSessionsCreatedBefore(
+          db,
+          runtime.issuerUrl,
+          state.sub,
+          cutoffIso,
+        )
       }
     }
 
