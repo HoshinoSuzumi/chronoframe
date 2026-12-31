@@ -8773,7 +8773,7 @@ test('18. Provider-verified reconciliation and callback heal legacy grant.revoke
     // Intercept reconciliation right BEFORE `healGrantRevokedIdentraIdentityLink`
     // executes `UPDATE identra_identity_links` for `usr_heal_toctou`
     let pausedBeforeHealRan = false
-    const pausedDb: typeof h.db = {
+    const pausedDb: PlatformD1 = {
       batch: (statements) => h.db.batch(statements),
       prepare(query: string) {
         const stmt = h.db.prepare(query)
@@ -8781,14 +8781,14 @@ test('18. Provider-verified reconciliation and callback heal legacy grant.revoke
           query.includes('UPDATE identra_identity_links') &&
           query.includes("status='revoked'")
         ) {
-          const wrapStmt = (target: typeof stmt): typeof stmt => ({
-            bind(...values: unknown[]) {
+          const wrapStmt = (target: D1Statement): D1Statement => ({
+            bind(...values: Parameters<D1Statement['bind']>) {
               const bound = target.bind(...values)
               if (values.includes('usr_heal_toctou')) {
                 return {
-                  bind: (...next: unknown[]) => wrapStmt(bound.bind(...next)),
+                  bind: (...next: Parameters<D1Statement['bind']>) =>
+                    wrapStmt(bound.bind(...next)),
                   first: <T>() => bound.first<T>(),
-                  all: <T>() => bound.all<T>(),
                   async run() {
                     if (!pausedBeforeHealRan) {
                       pausedBeforeHealRan = true
@@ -8825,7 +8825,6 @@ test('18. Provider-verified reconciliation and callback heal legacy grant.revoke
               return bound
             },
             first: <T>() => target.first<T>(),
-            all: <T>() => target.all<T>(),
             run: () => target.run(),
           })
           return wrapStmt(stmt)
@@ -8901,6 +8900,130 @@ test('18. Provider-verified reconciliation and callback heal legacy grant.revoke
       await auth.api.getSession({
         headers: new Headers({ cookie: freshToctouJar.header() }),
       }),
+    )
+
+    // 18g. Failed heal CAS must NOT skip cutoff cleanup (e.g., when a concurrent callback
+    // already moved the link to `active` after reconciliation snapshotted it as `revoked`):
+    // pre-cutoff sessions & pending onboarding are still revoked, while post-cutoff sessions survive.
+    const preCutoffJar = await loginSub(
+      'usr_heal_failed_cas_cleanup',
+      'heal-failed-cas-cleanup@example.com',
+      'ses_h14_pre',
+      2,
+    )
+    const postCutoffJar = await loginSub(
+      'usr_heal_failed_cas_cleanup',
+      'heal-failed-cas-cleanup@example.com',
+      'ses_h14_post',
+      2,
+    )
+    const cleanupNowMs = Date.now()
+    const tCleanupPre = new Date(cleanupNowMs - 120_000).toISOString()
+    const tCleanupCutoff = new Date(cleanupNowMs - 60_000).toISOString()
+    const tCleanupPost = new Date(cleanupNowMs - 10_000).toISOString()
+    const cleanupFutureIso = new Date(cleanupNowMs + 600_000).toISOString()
+    await h.db.batch([
+      identraPlatform.prepareIdentraGrantRevocationFence(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_failed_cas_cleanup',
+        tCleanupPre,
+      ),
+      h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+        )
+        .bind(tCleanupPre, ISSUER_URL, 'usr_heal_failed_cas_cleanup'),
+      h.db
+        .prepare(
+          'UPDATE identra_session_meta SET created_at=? WHERE issuer=? AND subject=? AND identra_sid=?',
+        )
+        .bind(
+          tCleanupPre,
+          ISSUER_URL,
+          'usr_heal_failed_cas_cleanup',
+          'ses_h14_pre',
+        ),
+      h.db
+        .prepare(
+          'UPDATE identra_session_meta SET created_at=? WHERE issuer=? AND subject=? AND identra_sid=?',
+        )
+        .bind(
+          tCleanupPost,
+          ISSUER_URL,
+          'usr_heal_failed_cas_cleanup',
+          'ses_h14_post',
+        ),
+    ])
+    const preCutoffObToken =
+      await identraPlatform.createIdentraPendingOnboarding(h.db, {
+        issuer: ISSUER_URL,
+        subject: 'usr_heal_failed_cas_cleanup',
+        identraSid: 'ses_h14_pre',
+        externalEmail: 'heal-failed-cas-cleanup@example.com',
+        externalEmailVerified: true,
+        securityVersion: 2,
+        initiatedAt: tCleanupPre,
+        createdAt: tCleanupPre,
+        expiresAt: cleanupFutureIso,
+      })
+
+    provider.setRevocationHandler(async (body) => {
+      const requested = new Set(
+        Array.isArray(body.subjects) ? (body.subjects as string[]) : [],
+      )
+      const subjects: Array<Record<string, unknown>> = []
+      if (requested.has('usr_heal_failed_cas_cleanup')) {
+        // Simulate a concurrent callback activating the link after snapshot so reconcile heal CAS returns false
+        await h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='active' WHERE issuer=? AND subject='usr_heal_failed_cas_cleanup'",
+          )
+          .bind(ISSUER_URL)
+          .run()
+        subjects.push({
+          sub: 'usr_heal_failed_cas_cleanup',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: tCleanupCutoff,
+        })
+      }
+      return Response.json({
+        checkedAt: new Date(cleanupNowMs).toISOString(),
+        subjects,
+        sessions: [],
+      })
+    })
+
+    const failedCasReport = await reconcileIdentraRevocations(h.db, {
+      encryptionSecret: h.storageSecret,
+      portalOrigin: PORTAL_ORIGIN,
+      now: cleanupNowMs,
+      fetch: provider.mockFetch,
+    })
+    assert.equal(failedCasReport.healedCount, 0)
+    assert.equal(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: preCutoffJar.header() }),
+      }),
+      null,
+      'Pre-cutoff session must still be revoked when heal CAS returns false',
+    )
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: postCutoffJar.header() }),
+      }),
+      'Post-cutoff session must survive cutoff cleanup',
+    )
+    assert.equal(
+      await identraPlatform.getValidIdentraPendingOnboarding(
+        h.db,
+        preCutoffObToken,
+        cleanupNowMs,
+      ),
+      null,
+      'Pre-cutoff pending onboarding must still be invalidated when heal CAS returns false',
     )
   } finally {
     await h.dispose()

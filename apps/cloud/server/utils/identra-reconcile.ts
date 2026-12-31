@@ -317,10 +317,9 @@ export async function reconcileIdentraRevocations(
           expectedSecurityVersion: link.lastSecurityVersion,
           nowIso,
         })
-        if (!healed) {
-          continue
+        if (healed) {
+          healedCount += 1
         }
-        healedCount += 1
       } else if (link && state.securityVersion > link.lastSecurityVersion) {
         const reconciled = await reconcileActiveIdentraIdentityLink(db, {
           issuer: runtime.issuerUrl,
