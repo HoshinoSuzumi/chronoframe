@@ -294,10 +294,11 @@ export async function fetchAndValidateIdentraAvatar(options: {
   avatarUrl: string
   issuerUrl: string
   allowInsecureRequests: boolean
-  fetchFn: typeof globalThis.fetch
+  fetchFn?: typeof globalThis.fetch
   nowMs?: number
   timeoutMs?: number
 }): Promise<string> {
+  const { fetchFn } = options
   const parsed = validateIdentraAvatarUrl(
     options.avatarUrl,
     options.issuerUrl,
@@ -323,15 +324,21 @@ export async function fetchAndValidateIdentraAvatar(options: {
   let response: Response | undefined
   let bodyHandled = false
   try {
+    const requestInit: RequestInit = {
+      method: 'GET',
+      redirect: 'error',
+      headers: {
+        accept: 'image/png, image/jpeg, image/webp, image/gif',
+      },
+      signal: controller.signal,
+    }
     try {
-      response = await options.fetchFn(fetchUrl.toString(), {
-        method: 'GET',
-        redirect: 'error',
-        headers: {
-          accept: 'image/png, image/jpeg, image/webp, image/gif',
-        },
-        signal: controller.signal,
-      })
+      // Invoke destructured `fetchFn` bare (never `options.fetchFn(...)`) or
+      // direct `globalThis.fetch(...)` so Cloudflare Workers never throws
+      // `TypeError: Illegal invocation`.
+      response = await (fetchFn && fetchFn !== globalThis.fetch
+        ? fetchFn(fetchUrl.toString(), requestInit)
+        : globalThis.fetch(fetchUrl.toString(), requestInit))
     } catch {
       throw new IdentraAvatarError(502, 'Unable to fetch avatar')
     }

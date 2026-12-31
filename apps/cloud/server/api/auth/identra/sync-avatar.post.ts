@@ -79,10 +79,14 @@ export default defineIdentraHandler(async (event) => {
     }
   })()
   // Only route same-origin Identra URLs through a Cloudflare Service Binding; external URLs use global fetch (or test fetch).
-  const fetchFn =
+  const customFetch =
     isSameIssuerOrigin || resolved.bindingKey === null
-      ? (resolved.fetchFn ?? globalThis.fetch)
-      : globalThis.fetch
+      ? resolved.fetchFn
+      : undefined
+  const fetchFn: typeof globalThis.fetch =
+    customFetch && customFetch !== globalThis.fetch
+      ? (input, init) => customFetch(input, init)
+      : (input, init) => globalThis.fetch(input, init)
 
   let image: string
   try {

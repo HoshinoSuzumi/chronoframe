@@ -234,6 +234,15 @@ function setBoundedCache(
   cache.set(key, client)
 }
 
+function normalizeIdentraCustomFetch(
+  customFetch?: IdentraFetchLike,
+): IdentraFetchLike | undefined {
+  if (!customFetch || customFetch === globalThis.fetch) {
+    return undefined
+  }
+  return (input, init) => customFetch(input, init)
+}
+
 /**
  * Returns a dynamically memoized `IdentraClient` keyed by SHA-256 fingerprint of
  * runtime configuration + redirect URI + allowInsecure + fetchGeneration.
@@ -257,6 +266,7 @@ export async function getIdentraClient(
   )
 
   if (options.fetchOverride) {
+    const safeFetchOverride = normalizeIdentraCustomFetch(options.fetchOverride)
     return new IdentraClient({
       issuer: runtime.issuerUrl,
       clientId: runtime.clientId,
@@ -269,7 +279,7 @@ export async function getIdentraClient(
         : {}),
       clockToleranceSeconds: DEFAULT_CLOCK_TOLERANCE_SECONDS,
       allowInsecureRequests,
-      fetch: options.fetchOverride,
+      ...(safeFetchOverride ? { fetch: safeFetchOverride } : {}),
     })
   }
 
@@ -302,6 +312,7 @@ export async function getIdentraClient(
   const cached = cache.get(fingerprint)
   if (cached) return cached
 
+  const safeFetch = normalizeIdentraCustomFetch(fetchFn)
   const client = new IdentraClient({
     issuer: runtime.issuerUrl,
     clientId: runtime.clientId,
@@ -314,7 +325,7 @@ export async function getIdentraClient(
       : {}),
     clockToleranceSeconds: DEFAULT_CLOCK_TOLERANCE_SECONDS,
     allowInsecureRequests,
-    ...(fetchFn ? { fetch: fetchFn } : {}),
+    ...(safeFetch ? { fetch: safeFetch } : {}),
   })
 
   setBoundedCache(cache, fingerprint, client)
