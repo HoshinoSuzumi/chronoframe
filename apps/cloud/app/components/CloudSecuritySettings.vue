@@ -7,6 +7,7 @@ import { KeyRound, Fingerprint } from 'lucide-vue-next'
 import type { AccountSecurity } from '@chronoframe/contracts/account-security'
 const { data: security, refresh } =
   await useFetch<AccountSecurity>('/api/auth/security')
+const identraRefreshTick = ref(0)
 const passkeyCount = computed(() => security.value?.passkeys.length ?? 0)
 const password = ref(''),
   newPassword = ref(''),
@@ -31,6 +32,7 @@ async function run(action: () => Promise<void>) {
   try {
     await action()
     await refresh()
+    identraRefreshTick.value++
   } catch (cause) {
     error.value = accountError(cause, t)
   } finally {
@@ -275,6 +277,7 @@ async function deletePasskey(id: number) {
         </p>
       </div>
     </CfCard>
+    <CloudIdentraConnection :refresh-trigger="identraRefreshTick" />
     <CloudAccountConnections />
     <CloudTwoFactorSettings
       :security="security ?? null"

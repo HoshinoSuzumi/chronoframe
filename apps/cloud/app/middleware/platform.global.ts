@@ -10,8 +10,19 @@ export default defineNuxtRouteMiddleware(async (to) => {
     'platform-site-catalog',
     () => null,
   )
-  if (path === '/' && useCloudRequestURL().hostname === 'app.chronoframe.art')
-    return navigateTo('/workspace', { redirectCode: 302 })
+  if (path === '/' && useCloudRequestURL().hostname === 'app.chronoframe.art') {
+    const session = await useRequestFetch()<{ authenticated: boolean }>(
+      '/api/auth/session',
+    ).catch(() => null)
+    if (session?.authenticated)
+      return navigateTo('/workspace', { redirectCode: 302 })
+    // Suppress immediate primary-SSO auto-redirect on unauthenticated / visits
+    // (including RP-Initiated Logout returns) without marking first visits as signed out.
+    return navigateTo(
+      { path: '/signin', query: { sso: 'manual' } },
+      { redirectCode: 302 },
+    )
+  }
   if (path === '/dashboard' || path.startsWith('/dashboard/'))
     return navigateTo('/workspace', { redirectCode: 302 })
   if (['/signin', '/signup'].includes(path)) {

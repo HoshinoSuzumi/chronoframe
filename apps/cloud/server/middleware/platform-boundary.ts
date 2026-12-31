@@ -22,6 +22,17 @@ export default defineEventHandler((event) => {
       '/api/auth/marketing-session',
       '/api/auth/logout',
       '/api/auth/security',
+      '/api/auth/identra/config',
+      '/api/auth/identra/login',
+      '/api/auth/identra/link',
+      '/api/auth/identra/link/status',
+      '/api/auth/identra/callback',
+      '/api/auth/identra/onboarding/send-code',
+      '/api/auth/identra/complete-onboarding',
+      '/api/auth/identra/sync-avatar',
+      '/api/auth/identra/prepare-logout',
+      '/api/auth/identra/backchannel-logout',
+      '/api/auth/identra/webhook',
       '/api/account/profile',
       '/api/account/connections',
       '/api/sites',
@@ -37,6 +48,7 @@ export default defineEventHandler((event) => {
       '/api/webhooks/creem',
       '/api/workspaces/default',
     ].includes(path) ||
+    /^\/api\/auth\/identra\/onboarding\/[a-z0-9_-]{8,128}$/.test(path) ||
     /^\/api\/workspaces\/[1-9][0-9]*\/settings$/.test(path) ||
     /^\/api\/webhooks\/dodo\/[a-z][a-z0-9_-]{0,63}$/.test(path) ||
     /^\/api\/sites\/[1-9][0-9]*\/(?:context|events|settings|domains|map)$/.test(

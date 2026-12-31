@@ -6,6 +6,7 @@ import {
 } from '../../../../shared/platform/runtime'
 import { requirePlatformSession } from '../../../../shared/platform/context'
 import { cloudAccount } from '../../utils/cloud-account'
+import { resolveIdentraEncryptionSecret } from '../../utils/identra'
 import { siteManagementBody } from '../../utils/site-management'
 import { unlinkLoginAccount } from '../../../../../packages/platform/src/account-connections'
 export default definePlatformHandler(async (event) => {
@@ -31,6 +32,10 @@ export default definePlatformHandler(async (event) => {
       statusCode: 401,
       data: { code: 'SESSION_IS_NOT_FRESH' },
     })
+  const cfEnv = event.context?.cloudflare?.env as
+    | Record<string, unknown>
+    | undefined
+  const identraKey = resolveIdentraEncryptionSecret(config, cfEnv)
   const body = await siteManagementBody(event)
   if (
     !(await unlinkLoginAccount(
@@ -38,6 +43,7 @@ export default definePlatformHandler(async (event) => {
       config.storageSecret,
       user.userId,
       body.id,
+      identraKey,
     ))
   )
     throw createError({

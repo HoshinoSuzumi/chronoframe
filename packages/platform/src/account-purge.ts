@@ -96,7 +96,7 @@ export async function purgeAccounts(
     // Build a child-first deletion order from the actual installed schema, including future site tables.
     const tables = await allRows<{ name: string }>(
       db.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND (name GLOB 'platform_*' OR name GLOB 'cloud_*')",
+        "SELECT name FROM sqlite_master WHERE type='table' AND (name GLOB 'platform_*' OR name GLOB 'cloud_*' OR name GLOB 'identra_*')",
       ),
     )
     const names = new Set(tables.map((t) => t.name)),
@@ -238,6 +238,51 @@ export async function purgeAccounts(
         .prepare('DELETE FROM platform_workspaces WHERE owner_user_id=?')
         .bind(id),
     )
+    if (names.has('identra_pending_onboarding')) {
+      if (names.has('platform_verifications'))
+        statements.push(
+          db
+            .prepare(
+              "DELETE FROM platform_verifications WHERE identifier IN (SELECT 'identra-claim-email:' || token FROM identra_pending_onboarding WHERE conflict_user_id=?) OR identifier IN (SELECT 'identra-claim-2fa:' || token FROM identra_pending_onboarding WHERE conflict_user_id=?)",
+            )
+            .bind(id, id),
+        )
+      statements.push(
+        db
+          .prepare(
+            'DELETE FROM identra_pending_onboarding WHERE conflict_user_id=?',
+          )
+          .bind(id),
+      )
+    }
+    if (names.has('identra_auth_tx'))
+      statements.push(
+        db
+          .prepare('DELETE FROM identra_auth_tx WHERE initiator_user_id=?')
+          .bind(id),
+      )
+    if (names.has('identra_session_meta'))
+      statements.push(
+        db
+          .prepare(
+            'DELETE FROM identra_session_meta WHERE session_id IN (SELECT id FROM platform_auth_sessions WHERE user_id=?)',
+          )
+          .bind(id),
+      )
+    if (names.has('identra_identity_links'))
+      statements.push(
+        db
+          .prepare('DELETE FROM identra_identity_links WHERE user_id=?')
+          .bind(id),
+      )
+    if (names.has('identra_sso_config'))
+      statements.push(
+        db
+          .prepare(
+            'UPDATE identra_sso_config SET updated_by=NULL WHERE updated_by=?',
+          )
+          .bind(id),
+      )
     for (const t of [
       'platform_admin_roles',
       'platform_sessions',
