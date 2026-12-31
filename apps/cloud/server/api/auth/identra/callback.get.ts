@@ -13,6 +13,7 @@ import {
   getIdentraIdentityLinkBySubject,
   getIdentraIdentityLinkByUserId,
   getIdentraRevocationFence,
+  healGrantRevokedIdentraIdentityLink,
   identraSsoRuntimeConfig,
   updateIdentraIdentityLinkProfile,
   upsertIdentraIdentityLink,
@@ -303,20 +304,6 @@ export default defineEventHandler(async (event) => {
     if (existingLink.status === 'frozen') {
       return redirectError('account_frozen')
     }
-    if (existingLink.status === 'revoked') {
-      return redirectError('account_revoked')
-    }
-
-    const userState = await loadIdentraConflictUserState(
-      db,
-      existingLink.userId,
-    )
-    if (!userState || userState.deleted) {
-      return redirectError('account_deleted')
-    }
-    if (userState.suspended) {
-      return redirectError('account_suspended')
-    }
 
     const preExistingLoginFence = await getIdentraRevocationFence(
       db,
@@ -331,6 +318,97 @@ export default defineEventHandler(async (event) => {
       )
     ) {
       return redirectError('account_revoked')
+    }
+    if (
+      existingLink.status === 'revoked' &&
+      preExistingLoginFence.grantRevokedAtMs === null
+    ) {
+      return redirectError('account_revoked')
+    }
+
+    const userState = await loadIdentraConflictUserState(
+      db,
+      existingLink.userId,
+    )
+    if (!userState || userState.deleted) {
+      return redirectError('account_deleted')
+    }
+    if (userState.suspended) {
+      return redirectError('account_suspended')
+    }
+
+    if (existingLink.status === 'revoked') {
+      // Only consider healing a `revoked` link that has a persisted `fence:grant`
+      // marker (from the pre-fix `grant.revoked` handler) after confirming with
+      // Identra's live revocation endpoint that the subject is neither deleted,
+      // pending deletion, nor frozen at a version >= the stored link version.
+      let liveSubjectState:
+        | Awaited<ReturnType<typeof client.checkRevocation>>['subjects'][number]
+        | undefined
+      try {
+        const revCheck = await client.checkRevocation({
+          subjects: [subject],
+        })
+        liveSubjectState = revCheck.subjects.find(
+          (item) => item.sub === subject,
+        )
+      } catch {
+        return redirectError('account_revoked')
+      }
+      if (
+        !liveSubjectState ||
+        liveSubjectState.securityVersion < existingLink.lastSecurityVersion
+      ) {
+        return redirectError('account_revoked')
+      }
+      if (liveSubjectState.deletionRequested) {
+        return redirectError('account_revoked')
+      }
+      if (liveSubjectState.frozen) {
+        const markedFrozen = await healGrantRevokedIdentraIdentityLink(db, {
+          issuer,
+          subject,
+          status: 'frozen',
+          securityVersion: liveSubjectState.securityVersion,
+          expectedSecurityVersion: existingLink.lastSecurityVersion,
+        })
+        if (markedFrozen) {
+          return redirectError('account_frozen')
+        }
+        const latestLink = await getIdentraIdentityLinkBySubject(
+          db,
+          issuer,
+          subject,
+        )
+        return redirectError(
+          latestLink?.status === 'frozen'
+            ? 'account_frozen'
+            : 'account_revoked',
+        )
+      }
+      const liveRevokedBeforeMs = liveSubjectState.revokedBefore
+        ? Date.parse(liveSubjectState.revokedBefore)
+        : Number.NaN
+      if (
+        Number.isFinite(liveRevokedBeforeMs) &&
+        isIdentraGrantRevokedForInitiation(liveRevokedBeforeMs, tx.createdAt)
+      ) {
+        return redirectError('account_revoked')
+      }
+      const healed = await healGrantRevokedIdentraIdentityLink(db, {
+        issuer,
+        subject,
+        status: 'active',
+        securityVersion: Math.max(
+          securityVersion,
+          liveSubjectState.securityVersion,
+        ),
+        expectedSecurityVersion: existingLink.lastSecurityVersion,
+        grantFenceInitiatedAt: tx.createdAt,
+      })
+      if (!healed) {
+        return redirectError('account_revoked')
+      }
     }
 
     await updateIdentraIdentityLinkProfile(db, {

@@ -718,10 +718,6 @@ async function createMiniflareD1() {
       files.includes('0052_identra_sso.sql'),
       'Migration 0052_identra_sso.sql must exist',
     )
-    assert.ok(
-      files.includes('0053_heal_grant_revoked_identra_links.sql'),
-      'Migration 0053_heal_grant_revoked_identra_links.sql must exist',
-    )
     for (const file of files) {
       const sql = await readFile(new URL(file, migrationsDir), 'utf8')
       for (const statement of splitSqlQuery(sql.replace(/^--.*$/gm, ''))
@@ -4082,6 +4078,262 @@ test('10. Security webhooks: raw-body HMAC, dual-secret rotation, webhook.test p
       }),
       'Fresh post-revocation re-consent login must mint a valid session',
     )
+
+    // 9) Same-version ordering: grant.revoked must NOT advance last_security_version,
+    // so delayed/out-of-order user.deleted, user.frozen, or user.deletion_requested at
+    // the same securityVersion applies cleanly in both delivery orders
+    const setupVersionedUser = async (
+      sub: string,
+      email: string,
+      sid: string,
+      version: number,
+    ) => {
+      await loginSub(sub, email, sid)
+      await h.db
+        .prepare(
+          'UPDATE identra_identity_links SET last_security_version=? WHERE issuer=? AND subject=?',
+        )
+        .bind(version, ISSUER_URL, sub)
+        .run()
+    }
+
+    // 9a) grant.revoked (v5) BEFORE user.deleted (v5) -> user.deleted still marks link revoked
+    await setupVersionedUser(
+      'usr_wh_order_gd',
+      'wh-order-gd@example.com',
+      'ses_order_gd',
+      4,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('grant.revoked', {
+            sub: 'usr_wh_order_gd',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterGrantOnly =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_gd',
+      )
+    assert.equal(afterGrantOnly?.status, 'active')
+    assert.equal(
+      afterGrantOnly?.lastSecurityVersion,
+      4,
+      'grant.revoked must not advance last_security_version',
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('user.deleted', {
+            sub: 'usr_wh_order_gd',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterGrantThenDeleted =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_gd',
+      )
+    assert.equal(afterGrantThenDeleted?.status, 'revoked')
+    assert.equal(afterGrantThenDeleted?.lastSecurityVersion, 5)
+
+    // 9b) user.deleted (v5) BEFORE grant.revoked (v5) -> link remains revoked at v5
+    await setupVersionedUser(
+      'usr_wh_order_dg',
+      'wh-order-dg@example.com',
+      'ses_order_dg',
+      4,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('user.deleted', {
+            sub: 'usr_wh_order_dg',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('grant.revoked', {
+            sub: 'usr_wh_order_dg',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterDeletedThenGrant =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_dg',
+      )
+    assert.equal(afterDeletedThenGrant?.status, 'revoked')
+    assert.equal(afterDeletedThenGrant?.lastSecurityVersion, 5)
+
+    // 9c) grant.revoked (v5) and user.frozen (v5) in BOTH delivery orders
+    await setupVersionedUser(
+      'usr_wh_order_gf',
+      'wh-order-gf@example.com',
+      'ses_order_gf',
+      4,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('grant.revoked', {
+            sub: 'usr_wh_order_gf',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('user.frozen', {
+            sub: 'usr_wh_order_gf',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterGrantThenFrozen =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_gf',
+      )
+    assert.equal(afterGrantThenFrozen?.status, 'frozen')
+    assert.equal(afterGrantThenFrozen?.lastSecurityVersion, 5)
+
+    await setupVersionedUser(
+      'usr_wh_order_fg',
+      'wh-order-fg@example.com',
+      'ses_order_fg',
+      4,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('user.frozen', {
+            sub: 'usr_wh_order_fg',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('grant.revoked', {
+            sub: 'usr_wh_order_fg',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterFrozenThenGrant =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_fg',
+      )
+    assert.equal(afterFrozenThenGrant?.status, 'frozen')
+    assert.equal(afterFrozenThenGrant?.lastSecurityVersion, 5)
+
+    // 9d) grant.revoked (v5) and user.deletion_requested (v5) in BOTH delivery orders
+    await setupVersionedUser(
+      'usr_wh_order_gdr',
+      'wh-order-gdr@example.com',
+      'ses_order_gdr',
+      4,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('grant.revoked', {
+            sub: 'usr_wh_order_gdr',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('user.deletion_requested', {
+            sub: 'usr_wh_order_gdr',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterGrantThenDelReq =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_gdr',
+      )
+    assert.equal(afterGrantThenDelReq?.status, 'frozen')
+    assert.equal(afterGrantThenDelReq?.lastSecurityVersion, 5)
+
+    await setupVersionedUser(
+      'usr_wh_order_drg',
+      'wh-order-drg@example.com',
+      'ses_order_drg',
+      4,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('user.deletion_requested', {
+            sub: 'usr_wh_order_drg',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await postSignedWebhook(
+          makeEvent('grant.revoked', {
+            sub: 'usr_wh_order_drg',
+            securityVersion: 5,
+          }),
+        )
+      ).status,
+      200,
+    )
+    const afterDelReqThenGrant =
+      await identraPlatform.getIdentraIdentityLinkBySubject(
+        h.db,
+        ISSUER_URL,
+        'usr_wh_order_drg',
+      )
+    assert.equal(afterDelReqThenGrant?.status, 'frozen')
+    assert.equal(afterDelReqThenGrant?.lastSecurityVersion, 5)
   } finally {
     await h.dispose()
   }
@@ -7552,11 +7804,12 @@ test('17. Cloudflare Workers strict-this fetch never triggers Illegal invocation
 })
 
 /* ========================================================================== */
-/* 18. Migration 0053: Heal grant.revoked-stuck links without unrevoking      */
-/*     user.deleted links                                                     */
+/* 18. Provider-Verified Healing of Legacy grant.revoked-Stuck Links          */
+/*     (Reconciliation + Re-Consent Callback, Freeze/Delete Isolation & URI   */
+/*     Escaping)                                                              */
 /* ========================================================================== */
 
-test('18. Migration 0053 heals grant.revoked-stuck links to active while preserving user.deleted revocations', async () => {
+test('18. Provider-verified reconciliation and callback heal legacy grant.revoked-stuck links without unrevoking deleted or frozen subjects', async () => {
   const h = await createCloudIdentraHarness()
   const provider = createMockIdentraProvider()
   try {
@@ -7572,7 +7825,12 @@ test('18. Migration 0053 heals grant.revoked-stuck links to active while preserv
       h.emailBinding,
     )
 
-    const loginSub = async (sub: string, email: string, sid: string) => {
+    const loginSub = async (
+      sub: string,
+      email: string,
+      sid: string,
+      securityVersion = 1,
+    ) => {
       const jar = new CookieJar()
       const start = await h.request('/api/auth/identra/login', { jar })
       const cb = provider.authorize(start.headers.get('location')!, {
@@ -7580,7 +7838,7 @@ test('18. Migration 0053 heals grant.revoked-stuck links to active while preserv
         email,
         emailVerified: true,
         sid,
-        securityVersion: 1,
+        securityVersion,
       })
       const cbRes = await h.request(cb, { jar })
       assert.equal(cbRes.status, 302)
@@ -7588,34 +7846,79 @@ test('18. Migration 0053 heals grant.revoked-stuck links to active while preserv
       return jar
     }
 
-    await loginSub('usr_heal_grant_only', 'heal-grant@example.com', 'ses_h1')
-    await loginSub('usr_heal_deleted_only', 'heal-del@example.com', 'ses_h2')
+    // Seed subjects across all legacy stuck-link scenarios
+    await loginSub(
+      'usr_heal_grant_with_ver',
+      'heal-grant-ver@example.com',
+      'ses_h1',
+      2,
+    )
+    await loginSub('usr_heal_deleted_only', 'heal-del@example.com', 'ses_h2', 1)
     await loginSub(
       'usr_heal_grant_then_deleted',
       'heal-both@example.com',
       'ses_h3',
+      1,
+    )
+    await loginSub(
+      'usr_heal_still_frozen',
+      'heal-frozen@example.com',
+      'ses_h4',
+      4,
+    )
+    await loginSub(
+      'usr_heal_unfrozen_same_ver',
+      'heal-unfrozen@example.com',
+      'ses_h5',
+      5,
+    )
+    await loginSub('usr_heal_del_req', 'heal-delreq@example.com', 'ses_h5b', 2)
+    await loginSub('usr_heal_cas_del', 'heal-cas-del@example.com', 'ses_h5c', 2)
+    await loginSub(
+      'usr_heal_cb_active',
+      'heal-cb-active@example.com',
+      'ses_h6',
+      2,
+    )
+    await loginSub(
+      'usr_heal_cb_frozen',
+      'heal-cb-frozen@example.com',
+      'ses_h7',
+      3,
+    )
+    await loginSub(
+      'usr_heal_cb_deleted',
+      'heal-cb-deleted@example.com',
+      'ses_h8',
+      2,
+    )
+    await loginSub(
+      'usr_heal_cb_delreq',
+      'heal-cb-delreq@example.com',
+      'ses_h9',
+      2,
+    )
+    await loginSub('usr_heal_cb_503', 'heal-cb-503@example.com', 'ses_h10', 2)
+    await loginSub(
+      'usr_heal_cb_cas_del',
+      'heal-cb-cas-del@example.com',
+      'ses_h11',
+      2,
+    )
+    await loginSub(
+      'usr_heal_cb_race_grant',
+      'heal-cb-race-grant@example.com',
+      'ses_h12',
+      2,
     )
 
-    const t1 = '2026-12-30T10:00:00.000Z'
-    const t2 = '2026-12-30T10:05:00.000Z'
-    const t3 = '2026-12-30T10:10:00.000Z'
+    const nowMs = Date.now()
+    const tDelOther = new Date(nowMs - 300_000).toISOString()
+    const tGrant = new Date(nowMs - 180_000).toISOString()
+    const tVerFence = new Date(nowMs - 120_000).toISOString()
+    const tDelBoth = new Date(nowMs - 60_000).toISOString()
 
-    // Simulate old buggy grant.revoked on usr_heal_grant_only (status='revoked' + fence:grant)
-    await h.db.batch([
-      identraPlatform.prepareIdentraGrantRevocationFence(
-        h.db,
-        ISSUER_URL,
-        'usr_heal_grant_only',
-        t1,
-      ),
-      h.db
-        .prepare(
-          "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
-        )
-        .bind(t1, ISSUER_URL, 'usr_heal_grant_only'),
-    ])
-
-    // Simulate permanent user.deleted on usr_heal_deleted_only (no fence:grant)
+    // 18a. User B (`usr_heal_deleted_only`) has a permanent `user.deleted` at tDelOther (no fence:grant).
     await identraWebhookUtils.applyIdentraWebhookResult(
       h.db,
       ISSUER_URL,
@@ -7626,28 +7929,52 @@ test('18. Migration 0053 heals grant.revoked-stuck links to active while preserv
           aud: CLIENT_ID,
           jti: `evt_heal_del_only_${randomBytes(6).toString('hex')}`,
           type: 'user.deleted',
-          iat: Math.floor(Date.parse(t2) / 1000),
-          exp: Math.floor(Date.parse(t2) / 1000) + 300,
+          iat: Math.floor(Date.parse(tDelOther) / 1000),
+          exp: Math.floor(Date.parse(tDelOther) / 1000) + 300,
           sub: 'usr_heal_deleted_only',
           securityVersion: 3,
         },
       },
-      t2,
+      tDelOther,
     )
 
-    // Simulate grant.revoked THEN user.deleted on usr_heal_grant_then_deleted
+    // User A (`usr_heal_grant_with_ver`) had legacy grant.revoked -> status='revoked' AND a later
+    // `fence:sub_ver` from `user.sessions_revoked` at tVerFence >= tDelOther. User B's deletion must
+    // NOT block healing User A!
     await h.db.batch([
       identraPlatform.prepareIdentraGrantRevocationFence(
         h.db,
         ISSUER_URL,
-        'usr_heal_grant_then_deleted',
-        t1,
+        'usr_heal_grant_with_ver',
+        tGrant,
+      ),
+      identraPlatform.prepareIdentraSubjectVersionFence(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_grant_with_ver',
+        2,
+        tVerFence,
       ),
       h.db
         .prepare(
           "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
         )
-        .bind(t1, ISSUER_URL, 'usr_heal_grant_then_deleted'),
+        .bind(tGrant, ISSUER_URL, 'usr_heal_grant_with_ver'),
+    ])
+
+    // User C (`usr_heal_grant_then_deleted`) had legacy grant.revoked THEN user.deleted.
+    await h.db.batch([
+      identraPlatform.prepareIdentraGrantRevocationFence(
+        h.db,
+        ISSUER_URL,
+        'usr_heal_grant_then_deleted',
+        tGrant,
+      ),
+      h.db
+        .prepare(
+          "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+        )
+        .bind(tGrant, ISSUER_URL, 'usr_heal_grant_then_deleted'),
     ])
     await identraWebhookUtils.applyIdentraWebhookResult(
       h.db,
@@ -7659,79 +7986,689 @@ test('18. Migration 0053 heals grant.revoked-stuck links to active while preserv
           aud: CLIENT_ID,
           jti: `evt_heal_del_both_${randomBytes(6).toString('hex')}`,
           type: 'user.deleted',
-          iat: Math.floor(Date.parse(t3) / 1000),
-          exp: Math.floor(Date.parse(t3) / 1000) + 300,
+          iat: Math.floor(Date.parse(tDelBoth) / 1000),
+          exp: Math.floor(Date.parse(tDelBoth) / 1000) + 300,
           sub: 'usr_heal_grant_then_deleted',
           securityVersion: 4,
         },
       },
-      t3,
+      tDelBoth,
     )
 
-    const migrationSql = await readFile(
-      new URL(
-        '../packages/platform/migrations/0053_heal_grant_revoked_identra_links.sql',
-        import.meta.url,
-      ),
-      'utf8',
-    )
-    const runMigration = async () => {
-      for (const statement of splitSqlQuery(
-        migrationSql.replace(/^--.*$/gm, ''),
-      )
-        .map((s) => s.trim())
-        .filter(Boolean)) {
-        await h.db.prepare(statement).run()
-      }
+    // User D (`usr_heal_still_frozen`): frozen at v4, then legacy grant.revoked overwrote to revoked.
+    // User E (`usr_heal_unfrozen_same_ver`): unfrozen at v5 while revoked (stored version = 5).
+    // User F (`usr_heal_del_req`): deletionRequested=true with fence:grant -> must stay revoked!
+    // User G (`usr_heal_cas_del`): concurrent user.deleted at v3 during reconcile -> CAS must fail closed!
+    for (const sub of [
+      'usr_heal_still_frozen',
+      'usr_heal_unfrozen_same_ver',
+      'usr_heal_del_req',
+      'usr_heal_cas_del',
+    ]) {
+      await h.db.batch([
+        identraPlatform.prepareIdentraGrantRevocationFence(
+          h.db,
+          ISSUER_URL,
+          sub,
+          tGrant,
+        ),
+        h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+          )
+          .bind(tGrant, ISSUER_URL, sub),
+      ])
     }
 
-    // Run twice to verify idempotency
-    await runMigration()
-    await runMigration()
-
-    const grantOnlyLink = await identraPlatform.getIdentraIdentityLinkBySubject(
-      h.db,
-      ISSUER_URL,
-      'usr_heal_grant_only',
-    )
-    const deletedOnlyLink =
-      await identraPlatform.getIdentraIdentityLinkBySubject(
-        h.db,
-        ISSUER_URL,
-        'usr_heal_deleted_only',
+    // 18b. Run reconciliation with authoritative Identra revocation state:
+    // - deleted users are omitted from `subjects` (Identra cascades session_client_grants on delete)
+    // - `usr_heal_grant_with_ver` is active at v2 with `revokedBefore: tGrant` (matching Identra allRevoked)
+    // - `usr_heal_still_frozen` is still frozen at v4
+    // - `usr_heal_unfrozen_same_ver` is active (unfrozen) at equal stored version v5
+    // - `usr_heal_del_req` has `deletionRequested: true` (must stay revoked, never frozen/active)
+    // - `usr_heal_cas_del` gets a concurrent `user.deleted` at v3 mid-flight (exact CAS must block heal)
+    let lastReconcileBody: Record<string, unknown> | null = null
+    provider.setRevocationHandler(async (body) => {
+      lastReconcileBody = body
+      const requested = new Set(
+        Array.isArray(body.subjects) ? (body.subjects as string[]) : [],
       )
-    const bothLink = await identraPlatform.getIdentraIdentityLinkBySubject(
+      const subjects: Array<Record<string, unknown>> = []
+      if (requested.has('usr_heal_grant_with_ver')) {
+        subjects.push({
+          sub: 'usr_heal_grant_with_ver',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: tGrant,
+        })
+      }
+      if (requested.has('usr_heal_still_frozen')) {
+        subjects.push({
+          sub: 'usr_heal_still_frozen',
+          frozen: true,
+          deletionRequested: false,
+          securityVersion: 4,
+          revokedBefore: tGrant,
+        })
+      }
+      if (requested.has('usr_heal_unfrozen_same_ver')) {
+        subjects.push({
+          sub: 'usr_heal_unfrozen_same_ver',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 5,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_del_req')) {
+        subjects.push({
+          sub: 'usr_heal_del_req',
+          frozen: false,
+          deletionRequested: true,
+          securityVersion: 3,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_cas_del')) {
+        // Concurrent user.deleted arrives at v3 while checkRevocation is in flight
+        await h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='revoked', last_security_version=3 WHERE issuer=? AND subject='usr_heal_cas_del'",
+          )
+          .bind(ISSUER_URL)
+          .run()
+        subjects.push({
+          sub: 'usr_heal_cas_del',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 3,
+          revokedBefore: null,
+        })
+      }
+      return Response.json({
+        checkedAt: new Date(nowMs).toISOString(),
+        subjects,
+        sessions: [],
+      })
+    })
+
+    const reconcileReport = await reconcileIdentraRevocations(h.db, {
+      encryptionSecret: h.storageSecret,
+      portalOrigin: PORTAL_ORIGIN,
+      now: nowMs,
+      fetch: provider.mockFetch,
+    })
+    assert.equal(reconcileReport.skipped, false)
+    assert.equal(reconcileReport.healedCount, 2)
+    assert.equal(reconcileReport.frozenCount, 1)
+
+    // Verify grant-revoked candidates were NOT suppressed via sinceSecurityVersion
+    const sentSince = (lastReconcileBody?.sinceSecurityVersion ?? {}) as Record<
+      string,
+      number
+    >
+    assert.equal('usr_heal_grant_with_ver' in sentSince, false)
+    assert.equal('usr_heal_still_frozen' in sentSince, false)
+    assert.equal('usr_heal_unfrozen_same_ver' in sentSince, false)
+
+    // Verify resulting D1 statuses match Identra's authoritative state exactly
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_grant_with_ver',
+        )
+      )?.status,
+      'active',
+      'User A must heal to active despite User B deletion + User A version fence',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_unfrozen_same_ver',
+        )
+      )?.status,
+      'active',
+      'Unfrozen user at equal stored securityVersion must heal to active',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_still_frozen',
+        )
+      )?.status,
+      'frozen',
+      'Still-frozen user must reconcile to frozen (never active)',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_deleted_only',
+        )
+      )?.status,
+      'revoked',
+      'Deleted-only user must stay revoked',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_grant_then_deleted',
+        )
+      )?.status,
+      'revoked',
+      'User with grant.revoked followed by user.deleted must stay revoked',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_del_req',
+        )
+      )?.status,
+      'revoked',
+      'Grant-revoked link with deletionRequested=true must stay revoked (never relaxed to frozen or active)',
+    )
+    const casDelLink = await identraPlatform.getIdentraIdentityLinkBySubject(
       h.db,
       ISSUER_URL,
-      'usr_heal_grant_then_deleted',
-    )
-
-    assert.equal(
-      grantOnlyLink?.status,
-      'active',
-      'Migration 0053 must heal grant.revoked-stuck link back to active',
+      'usr_heal_cas_del',
     )
     assert.equal(
-      deletedOnlyLink?.status,
+      casDelLink?.status,
       'revoked',
-      'Migration 0053 must NOT unrevoke a user.deleted link',
+      'Concurrent user.deleted advancing last_security_version mid-reconcile must block CAS healing',
     )
-    assert.equal(
-      bothLink?.status,
-      'revoked',
-      'Migration 0053 must NOT unrevoke a user who had grant.revoked followed by user.deleted',
-    )
+    assert.equal(casDelLink?.lastSecurityVersion, 3)
 
-    // Healed user can now re-authorize and sign in cleanly
-    const healedJar = await loginSub(
-      'usr_heal_grant_only',
-      'heal-grant@example.com',
-      'ses_h1_reconsent',
-    )
+    // 18c. Healed User A can re-consent even reusing an older Identra session (authTime < revokedBefore)
+    const healedJar = new CookieJar()
+    const healedStart = await h.request('/api/auth/identra/login', {
+      jar: healedJar,
+    })
+    const healedCb = provider.authorize(healedStart.headers.get('location')!, {
+      sub: 'usr_heal_grant_with_ver',
+      email: 'heal-grant-ver@example.com',
+      emailVerified: true,
+      sid: 'ses_h1_reconsent',
+      authTime: Math.floor(Date.parse(tGrant) / 1000) - 3600,
+      securityVersion: 2,
+    })
+    const healedCbRes = await h.request(healedCb, { jar: healedJar })
+    assert.equal(healedCbRes.status, 302)
+    assert.equal(healedCbRes.headers.get('location'), '/workspace')
     assert.ok(
       await auth.api.getSession({
         headers: new Headers({ cookie: healedJar.header() }),
       }),
+    )
+
+    // Still-frozen User D is blocked with account_frozen
+    const frozenJar = new CookieJar()
+    const frozenStart = await h.request('/api/auth/identra/login', {
+      jar: frozenJar,
+    })
+    const frozenCb = provider.authorize(frozenStart.headers.get('location')!, {
+      sub: 'usr_heal_still_frozen',
+      email: 'heal-frozen@example.com',
+      emailVerified: true,
+      sid: 'ses_h4_retry',
+      securityVersion: 4,
+    })
+    const frozenCbRes = await h.request(frozenCb, { jar: frozenJar })
+    assert.equal(frozenCbRes.status, 302)
+    assert.equal(
+      frozenCbRes.headers.get('location'),
+      '/signin?identra_error=account_frozen',
+    )
+
+    // Deleted User C (`grant.revoked` then `user.deleted`) stays blocked with account_revoked
+    const delBothJar = new CookieJar()
+    const delBothStart = await h.request('/api/auth/identra/login', {
+      jar: delBothJar,
+    })
+    const delBothCb = provider.authorize(
+      delBothStart.headers.get('location')!,
+      {
+        sub: 'usr_heal_grant_then_deleted',
+        email: 'heal-both@example.com',
+        emailVerified: true,
+        sid: 'ses_h3_retry',
+        securityVersion: 4,
+      },
+    )
+    const delBothCbRes = await h.request(delBothCb, { jar: delBothJar })
+    assert.equal(delBothCbRes.status, 302)
+    assert.equal(
+      delBothCbRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+
+    // 18d. Special encodeURIComponent characters in issuer path & subject match faithfully
+    const specialIssuer = 'https://id.example.com/tenant+one/$&;,=@[a]'
+    const specialSubject = 'usr+sub/1@example'
+    const specialUser = await h.db
+      .prepare(
+        "SELECT id FROM platform_users WHERE email='heal-grant-ver@example.com'",
+      )
+      .first<{ id: number }>()
+    assert.ok(specialUser)
+    await h.db.batch([
+      identraPlatform.prepareIdentraGrantRevocationFence(
+        h.db,
+        specialIssuer,
+        specialSubject,
+        tGrant,
+      ),
+      h.db
+        .prepare(
+          `INSERT INTO identra_identity_links (
+            id,issuer,subject,user_id,external_email,external_email_verified,
+            status,last_security_version,linked_at,updated_at
+          ) VALUES (?,?,?,?,?,1,'revoked',1,?,?)`,
+        )
+        .bind(
+          `lnk_special_${randomBytes(4).toString('hex')}`,
+          specialIssuer,
+          specialSubject,
+          specialUser.id,
+          'special@example.com',
+          tGrant,
+          tGrant,
+        ),
+    ])
+    const specialCandidates =
+      await identraPlatform.listGrantRevokedIdentraLinksForReconciliation(
+        h.db,
+        specialIssuer,
+      )
+    assert.equal(specialCandidates.length, 1)
+    assert.equal(specialCandidates[0]?.subject, specialSubject)
+    assert.equal(
+      await identraPlatform.healGrantRevokedIdentraIdentityLink(h.db, {
+        issuer: specialIssuer,
+        subject: specialSubject,
+        status: 'active',
+        securityVersion: 1,
+        expectedSecurityVersion: 1,
+      }),
+      true,
+      'healGrantRevokedIdentraIdentityLink must match all encodeURIComponent issuer/subject characters',
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          specialIssuer,
+          specialSubject,
+        )
+      )?.status,
+      'active',
+    )
+
+    // 18e. Instant callback self-healing BEFORE cron runs (active heals, frozen -> account_frozen,
+    // deletionRequested / deleted / 503 / no-fence / concurrent CAS races -> stay revoked + account_revoked)
+    for (const sub of [
+      'usr_heal_cb_active',
+      'usr_heal_cb_frozen',
+      'usr_heal_cb_deleted',
+      'usr_heal_cb_delreq',
+      'usr_heal_cb_503',
+      'usr_heal_cb_cas_del',
+      'usr_heal_cb_race_grant',
+    ]) {
+      await h.db.batch([
+        identraPlatform.prepareIdentraGrantRevocationFence(
+          h.db,
+          ISSUER_URL,
+          sub,
+          tGrant,
+        ),
+        h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='revoked', updated_at=? WHERE issuer=? AND subject=?",
+          )
+          .bind(tGrant, ISSUER_URL, sub),
+      ])
+    }
+
+    let checkRevocationCalls = 0
+    provider.setRevocationHandler(async (body) => {
+      checkRevocationCalls += 1
+      const requested = new Set(
+        Array.isArray(body.subjects) ? (body.subjects as string[]) : [],
+      )
+      if (requested.has('usr_heal_cb_503')) {
+        return new Response('Service Unavailable', { status: 503 })
+      }
+      const subjects: Array<Record<string, unknown>> = []
+      if (requested.has('usr_heal_cb_active')) {
+        subjects.push({
+          sub: 'usr_heal_cb_active',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_cb_frozen')) {
+        subjects.push({
+          sub: 'usr_heal_cb_frozen',
+          frozen: true,
+          deletionRequested: false,
+          securityVersion: 3,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_cb_delreq')) {
+        subjects.push({
+          sub: 'usr_heal_cb_delreq',
+          frozen: false,
+          deletionRequested: true,
+          securityVersion: 3,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_cb_cas_del')) {
+        // Concurrent user.deleted at v3 arrives while checkRevocation is in flight
+        await h.db
+          .prepare(
+            "UPDATE identra_identity_links SET status='revoked', last_security_version=3 WHERE issuer=? AND subject='usr_heal_cb_cas_del'",
+          )
+          .bind(ISSUER_URL)
+          .run()
+        subjects.push({
+          sub: 'usr_heal_cb_cas_del',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 3,
+          revokedBefore: null,
+        })
+      }
+      if (requested.has('usr_heal_cb_race_grant')) {
+        // Concurrent grant.revoked lands AFTER tx.createdAt while checkRevocation is in flight
+        await identraPlatform
+          .prepareIdentraGrantRevocationFence(
+            h.db,
+            ISSUER_URL,
+            'usr_heal_cb_race_grant',
+            new Date(Date.now() + 60_000).toISOString(),
+          )
+          .run()
+        subjects.push({
+          sub: 'usr_heal_cb_race_grant',
+          frozen: false,
+          deletionRequested: false,
+          securityVersion: 2,
+          revokedBefore: null,
+        })
+      }
+      // `usr_heal_cb_deleted` is omitted (deleted on Identra)
+      return Response.json({
+        checkedAt: new Date().toISOString(),
+        subjects,
+        sessions: [],
+      })
+    })
+
+    // Callback heals active grant-revoked link immediately and mints session
+    const cbActiveJar = new CookieJar()
+    const cbActiveStart = await h.request('/api/auth/identra/login', {
+      jar: cbActiveJar,
+    })
+    const cbActiveRes = await h.request(
+      provider.authorize(cbActiveStart.headers.get('location')!, {
+        sub: 'usr_heal_cb_active',
+        email: 'heal-cb-active@example.com',
+        emailVerified: true,
+        sid: 'ses_h6_reconsent',
+        authTime: Math.floor(Date.parse(tGrant) / 1000) - 3600,
+        securityVersion: 2,
+      }),
+      { jar: cbActiveJar },
+    )
+    assert.equal(cbActiveRes.status, 302)
+    assert.equal(cbActiveRes.headers.get('location'), '/workspace')
+    assert.ok(
+      await auth.api.getSession({
+        headers: new Headers({ cookie: cbActiveJar.header() }),
+      }),
+    )
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_cb_active',
+        )
+      )?.status,
+      'active',
+    )
+
+    // Callback refuses still-frozen link and transitions it to frozen (no session minted)
+    const cbFrozenJar = new CookieJar()
+    const cbFrozenStart = await h.request('/api/auth/identra/login', {
+      jar: cbFrozenJar,
+    })
+    const cbFrozenRes = await h.request(
+      provider.authorize(cbFrozenStart.headers.get('location')!, {
+        sub: 'usr_heal_cb_frozen',
+        email: 'heal-cb-frozen@example.com',
+        emailVerified: true,
+        sid: 'ses_h7_retry',
+        securityVersion: 3,
+      }),
+      { jar: cbFrozenJar },
+    )
+    assert.equal(cbFrozenRes.status, 302)
+    assert.equal(
+      cbFrozenRes.headers.get('location'),
+      '/signin?identra_error=account_frozen',
+    )
+    assert.equal(cbFrozenJar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_cb_frozen',
+        )
+      )?.status,
+      'frozen',
+    )
+
+    // Callback keeps deletionRequested=true link revoked and returns account_revoked
+    const cbDelReqJar = new CookieJar()
+    const cbDelReqStart = await h.request('/api/auth/identra/login', {
+      jar: cbDelReqJar,
+    })
+    const cbDelReqRes = await h.request(
+      provider.authorize(cbDelReqStart.headers.get('location')!, {
+        sub: 'usr_heal_cb_delreq',
+        email: 'heal-cb-delreq@example.com',
+        emailVerified: true,
+        sid: 'ses_h9_retry',
+        securityVersion: 3,
+      }),
+      { jar: cbDelReqJar },
+    )
+    assert.equal(cbDelReqRes.status, 302)
+    assert.equal(
+      cbDelReqRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(cbDelReqJar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_cb_delreq',
+        )
+      )?.status,
+      'revoked',
+    )
+
+    // Callback keeps deleted/omitted link revoked and returns account_revoked
+    const cbDelJar = new CookieJar()
+    const cbDelStart = await h.request('/api/auth/identra/login', {
+      jar: cbDelJar,
+    })
+    const cbDelRes = await h.request(
+      provider.authorize(cbDelStart.headers.get('location')!, {
+        sub: 'usr_heal_cb_deleted',
+        email: 'heal-cb-deleted@example.com',
+        emailVerified: true,
+        sid: 'ses_h8_retry',
+        securityVersion: 2,
+      }),
+      { jar: cbDelJar },
+    )
+    assert.equal(cbDelRes.status, 302)
+    assert.equal(
+      cbDelRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(cbDelJar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_cb_deleted',
+        )
+      )?.status,
+      'revoked',
+    )
+
+    // Callback fails closed when Identra checkRevocation returns 503
+    const cb503Jar = new CookieJar()
+    const cb503Start = await h.request('/api/auth/identra/login', {
+      jar: cb503Jar,
+    })
+    const cb503Res = await h.request(
+      provider.authorize(cb503Start.headers.get('location')!, {
+        sub: 'usr_heal_cb_503',
+        email: 'heal-cb-503@example.com',
+        emailVerified: true,
+        sid: 'ses_h10_retry',
+        securityVersion: 2,
+      }),
+      { jar: cb503Jar },
+    )
+    assert.equal(cb503Res.status, 302)
+    assert.equal(
+      cb503Res.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(cb503Jar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_cb_503',
+        )
+      )?.status,
+      'revoked',
+    )
+
+    // Callback immediately rejects genuine user.deleted link (no fence:grant) without calling checkRevocation
+    const callsBeforeNoFence = checkRevocationCalls
+    const cbNoFenceJar = new CookieJar()
+    const cbNoFenceStart = await h.request('/api/auth/identra/login', {
+      jar: cbNoFenceJar,
+    })
+    const cbNoFenceRes = await h.request(
+      provider.authorize(cbNoFenceStart.headers.get('location')!, {
+        sub: 'usr_heal_deleted_only',
+        email: 'heal-del@example.com',
+        emailVerified: true,
+        sid: 'ses_h2_retry',
+        securityVersion: 3,
+      }),
+      { jar: cbNoFenceJar },
+    )
+    assert.equal(cbNoFenceRes.status, 302)
+    assert.equal(
+      cbNoFenceRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(
+      checkRevocationCalls,
+      callsBeforeNoFence,
+      'Revoked link without fence:grant must be rejected immediately without calling checkRevocation',
+    )
+
+    // Callback fails closed on concurrent user.deleted advancing version during checkRevocation
+    const cbCasDelJar = new CookieJar()
+    const cbCasDelStart = await h.request('/api/auth/identra/login', {
+      jar: cbCasDelJar,
+    })
+    const cbCasDelRes = await h.request(
+      provider.authorize(cbCasDelStart.headers.get('location')!, {
+        sub: 'usr_heal_cb_cas_del',
+        email: 'heal-cb-cas-del@example.com',
+        emailVerified: true,
+        sid: 'ses_h11_retry',
+        securityVersion: 3,
+      }),
+      { jar: cbCasDelJar },
+    )
+    assert.equal(cbCasDelRes.status, 302)
+    assert.equal(
+      cbCasDelRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(cbCasDelJar.get('__Host-chronoframe-auth'), undefined)
+    const cbCasDelLink = await identraPlatform.getIdentraIdentityLinkBySubject(
+      h.db,
+      ISSUER_URL,
+      'usr_heal_cb_cas_del',
+    )
+    assert.equal(cbCasDelLink?.status, 'revoked')
+    assert.equal(cbCasDelLink?.lastSecurityVersion, 3)
+
+    // Callback fails closed on concurrent grant.revoked landing >= tx.createdAt during checkRevocation
+    const cbRaceGrantJar = new CookieJar()
+    const cbRaceGrantStart = await h.request('/api/auth/identra/login', {
+      jar: cbRaceGrantJar,
+    })
+    const cbRaceGrantRes = await h.request(
+      provider.authorize(cbRaceGrantStart.headers.get('location')!, {
+        sub: 'usr_heal_cb_race_grant',
+        email: 'heal-cb-race-grant@example.com',
+        emailVerified: true,
+        sid: 'ses_h12_retry',
+        securityVersion: 2,
+      }),
+      { jar: cbRaceGrantJar },
+    )
+    assert.equal(cbRaceGrantRes.status, 302)
+    assert.equal(
+      cbRaceGrantRes.headers.get('location'),
+      '/signin?identra_error=account_revoked',
+    )
+    assert.equal(cbRaceGrantJar.get('__Host-chronoframe-auth'), undefined)
+    assert.equal(
+      (
+        await identraPlatform.getIdentraIdentityLinkBySubject(
+          h.db,
+          ISSUER_URL,
+          'usr_heal_cb_race_grant',
+        )
+      )?.status,
+      'revoked',
     )
   } finally {
     await h.dispose()

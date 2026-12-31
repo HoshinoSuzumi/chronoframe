@@ -1,12 +1,14 @@
 import { MAX_REVOCATION_CHECK_BATCH_SIZE } from '@uniiem/identra/constants'
 import type { PlatformD1 } from '@chronoframe/platform'
 import {
+  healGrantRevokedIdentraIdentityLink,
   identraSsoRuntimeConfig,
   invalidateIdentraPendingOnboardingBySubject,
   listActiveIdentraSessionsForReconciliation,
+  listGrantRevokedIdentraLinksForReconciliation,
   listIdentraLinksForReconciliation,
+  prepareIdentraGrantRevocationFence,
   prepareIdentraSidRevocationFence,
-  prepareIdentraSubjectCutoffFence,
   prepareIdentraSubjectVersionFence,
   pruneIdentraTransientRows,
   reconcileActiveIdentraIdentityLink,
@@ -34,6 +36,7 @@ export interface ReconcileIdentraRevocationsResult {
   checkedSids: number
   frozenCount: number
   unfrozenCount: number
+  healedCount: number
   revokedSessions: number
   pruned: {
     authTxDeleted: number
@@ -113,20 +116,28 @@ export async function reconcileIdentraRevocations(
       checkedSids: 0,
       frozenCount: 0,
       unfrozenCount: 0,
+      healedCount: 0,
       revokedSessions: 0,
       pruned,
     }
   }
 
-  const [links, activeSessions] = await Promise.all([
+  const [links, grantRevokedLinks, activeSessions] = await Promise.all([
     listIdentraLinksForReconciliation(db, runtime.issuerUrl),
+    listGrantRevokedIdentraLinksForReconciliation(db, runtime.issuerUrl),
     listActiveIdentraSessionsForReconciliation(db, runtime.issuerUrl, nowMs),
   ])
 
   const linkBySubject = new Map<string, IdentraIdentityLinkRecord>()
+  const grantRevokedSubjects = new Set<string>()
   const subjectSet = new Set<string>()
   for (const link of links) {
     linkBySubject.set(link.subject, link)
+    subjectSet.add(link.subject)
+  }
+  for (const link of grantRevokedLinks) {
+    linkBySubject.set(link.subject, link)
+    grantRevokedSubjects.add(link.subject)
     subjectSet.add(link.subject)
   }
   const sidSet = new Set<string>()
@@ -146,6 +157,7 @@ export async function reconcileIdentraRevocations(
       checkedSids: 0,
       frozenCount: 0,
       unfrozenCount: 0,
+      healedCount: 0,
       revokedSessions: 0,
       pruned,
     }
@@ -160,6 +172,7 @@ export async function reconcileIdentraRevocations(
 
   let frozenCount = 0
   let unfrozenCount = 0
+  let healedCount = 0
   let revokedSessions = 0
 
   const totalBatches = Math.max(
@@ -175,6 +188,8 @@ export async function reconcileIdentraRevocations(
 
     const sinceSecurityVersion: Record<string, number> = {}
     for (const sub of batchSubjects) {
+      // Always request full live state for `grantRevokedSubjects` regardless of stored version.
+      if (grantRevokedSubjects.has(sub)) continue
       const link = linkBySubject.get(sub)
       if (link) {
         sinceSecurityVersion[sub] = link.lastSecurityVersion
@@ -191,24 +206,47 @@ export async function reconcileIdentraRevocations(
 
     for (const state of response.subjects) {
       const link = linkBySubject.get(state.sub)
+      const isGrantRevokedCandidate =
+        link !== undefined && grantRevokedSubjects.has(state.sub)
       if (link && state.securityVersion < link.lastSecurityVersion) {
         continue
       }
       if (state.deletionRequested || state.frozen) {
         if (link) {
-          const applied = await updateIdentraIdentityLinkStatus(db, {
-            issuer: runtime.issuerUrl,
-            subject: state.sub,
-            status: 'frozen',
-            securityVersion: state.securityVersion,
-            maxCurrentSecurityVersion: state.securityVersion,
-            nowIso,
-          })
-          if (!applied) {
-            continue
-          }
-          if (link.status !== 'frozen') {
-            frozenCount += 1
+          if (isGrantRevokedCandidate) {
+            if (!state.deletionRequested) {
+              // Subject is frozen (not pending deletion): transition legacy
+              // grant-revoked link to `frozen` so future `user.unfrozen` can lift it.
+              const applied = await healGrantRevokedIdentraIdentityLink(db, {
+                issuer: runtime.issuerUrl,
+                subject: state.sub,
+                status: 'frozen',
+                securityVersion: state.securityVersion,
+                expectedSecurityVersion: link.lastSecurityVersion,
+                nowIso,
+              })
+              if (!applied) {
+                continue
+              }
+              frozenCount += 1
+            }
+            // When `deletionRequested === true`, keep the link `revoked` (never
+            // relax it to `frozen`), while still fencing and revoking stray sessions.
+          } else {
+            const applied = await updateIdentraIdentityLinkStatus(db, {
+              issuer: runtime.issuerUrl,
+              subject: state.sub,
+              status: 'frozen',
+              securityVersion: state.securityVersion,
+              maxCurrentSecurityVersion: state.securityVersion,
+              nowIso,
+            })
+            if (!applied) {
+              continue
+            }
+            if (link.status !== 'frozen') {
+              frozenCount += 1
+            }
           }
         }
         if (state.securityVersion > 0) {
@@ -240,7 +278,20 @@ export async function reconcileIdentraRevocations(
         continue
       }
 
-      if (link && state.securityVersion > link.lastSecurityVersion) {
+      if (isGrantRevokedCandidate) {
+        const healed = await healGrantRevokedIdentraIdentityLink(db, {
+          issuer: runtime.issuerUrl,
+          subject: state.sub,
+          status: 'active',
+          securityVersion: state.securityVersion,
+          expectedSecurityVersion: link.lastSecurityVersion,
+          nowIso,
+        })
+        if (!healed) {
+          continue
+        }
+        healedCount += 1
+      } else if (link && state.securityVersion > link.lastSecurityVersion) {
         const reconciled = await reconcileActiveIdentraIdentityLink(db, {
           issuer: runtime.issuerUrl,
           subject: state.sub,
@@ -256,13 +307,24 @@ export async function reconcileIdentraRevocations(
         const cutoffMs = Date.parse(state.revokedBefore)
         if (Number.isFinite(cutoffMs)) {
           const cutoffIso = new Date(cutoffMs).toISOString()
-          await prepareIdentraSubjectCutoffFence(
+          // Persist grant-style initiation fence so in-flight authorizations created
+          // before `revokedBefore` are rejected while fresh post-revocation re-consent
+          // reusing an active Identra session (`auth_time < revokedBefore`) still works.
+          await prepareIdentraGrantRevocationFence(
             db,
             runtime.issuerUrl,
             state.sub,
-            cutoffMs,
             cutoffIso,
           ).run()
+          if (link && state.securityVersion > link.lastSecurityVersion) {
+            await prepareIdentraSubjectVersionFence(
+              db,
+              runtime.issuerUrl,
+              state.sub,
+              state.securityVersion,
+              nowIso,
+            ).run()
+          }
           await invalidateIdentraPendingOnboardingBySubject(
             db,
             runtime.issuerUrl,
@@ -302,6 +364,7 @@ export async function reconcileIdentraRevocations(
     checkedSids: sids.length,
     frozenCount,
     unfrozenCount,
+    healedCount,
     revokedSessions,
     pruned,
   }

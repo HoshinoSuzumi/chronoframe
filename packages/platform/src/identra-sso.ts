@@ -1148,6 +1148,41 @@ export async function listIdentraLinksForReconciliation(
 }
 
 /**
+ * Lists `revoked` links for `issuer` that have a persisted `fence:grant` marker,
+ * indicating they may have been marked `revoked` by the pre-fix `grant.revoked`
+ * webhook handler and should be verified against Identra's live revocation state.
+ */
+export async function listGrantRevokedIdentraLinksForReconciliation(
+  db: PlatformD1,
+  issuer: string,
+): Promise<IdentraIdentityLinkRecord[]> {
+  const revokedLinks = await allRows<IdentityLinkRow>(
+    db
+      .prepare(
+        "SELECT id,issuer,subject,user_id,external_email,external_email_verified,external_name,external_avatar_url,status,last_security_version,linked_at,updated_at FROM identra_identity_links WHERE issuer=? AND status='revoked' ORDER BY updated_at ASC",
+      )
+      .bind(issuer),
+  )
+  if (revokedLinks.length === 0) return []
+  const grantFences = await allRows<{ event_id: string }>(
+    db
+      .prepare(
+        "SELECT event_id FROM identra_processed_events WHERE issuer=? AND event_type='fence:grant'",
+      )
+      .bind(issuer),
+  )
+  if (grantFences.length === 0) return []
+  const fenceIds = new Set(grantFences.map((row) => row.event_id))
+  return revokedLinks
+    .filter(
+      (row) =>
+        fenceIds.has(identraGrantRevocationFenceId(row.issuer, row.subject)) ||
+        fenceIds.has(`fence:grant:${row.issuer}:${row.subject}`),
+    )
+    .map(mapIdentityLinkRow)
+}
+
+/**
  * Inserts or conditionally updates a link for `(issuer, subject, userId)`.
  * Never reassigns an existing `(issuer, subject)` owned by a different user,
  * and never overwrites a concurrently changed, frozen, or revoked link unless
@@ -1535,6 +1570,87 @@ export async function reconcileActiveIdentraIdentityLink(
   const unfrozen = (results[0]?.meta.changes ?? 0) > 0
   const advanced = (results[1]?.meta.changes ?? 0) > 0
   return { updated: unfrozen || advanced, unfrozen }
+}
+
+/**
+ * Atomically transitions a `revoked` link whose subject was confirmed non-deleted
+ * by Identra's live revocation state (`POST /api/v1/revocation/check`).
+ * Enforces exact CAS on `(status='revoked', last_security_version=expectedSecurityVersion)`,
+ * requires a persisted `fence:grant` marker in SQL, and optionally enforces that no
+ * newer `grant.revoked` fence landed at or after `grantFenceInitiatedAt`.
+ */
+export async function healGrantRevokedIdentraIdentityLink(
+  db: PlatformD1,
+  input: {
+    issuer: string
+    subject: string
+    status: 'active' | 'frozen'
+    securityVersion: number
+    expectedSecurityVersion: number
+    grantFenceInitiatedAt?: string | number | Date | null
+    nowIso?: string | number | Date
+  },
+): Promise<boolean> {
+  const now = toIsoString(input.nowIso)
+  const securityVersion = Math.max(0, Math.trunc(input.securityVersion))
+  const expectedSecurityVersion = Math.max(
+    0,
+    Math.trunc(input.expectedSecurityVersion),
+  )
+  if (securityVersion < expectedSecurityVersion) {
+    return false
+  }
+  const encodedGrantFenceId = identraGrantRevocationFenceId(
+    input.issuer,
+    input.subject,
+  )
+  const rawGrantFenceId = `fence:grant:${input.issuer}:${input.subject}`
+  const grantFenceInitiatedAtIso =
+    input.grantFenceInitiatedAt !== undefined &&
+    input.grantFenceInitiatedAt !== null
+      ? toIsoString(input.grantFenceInitiatedAt)
+      : null
+  const result = await db
+    .prepare(
+      `UPDATE identra_identity_links
+       SET status=?,
+           last_security_version=MAX(last_security_version,?),
+           updated_at=?
+       WHERE issuer=? AND subject=?
+         AND status='revoked'
+         AND last_security_version=?
+         AND EXISTS (
+           SELECT 1 FROM identra_processed_events
+           WHERE issuer=? AND event_type='fence:grant'
+             AND event_id IN (?,?)
+         )
+         AND (
+           ? IS NULL OR NOT EXISTS (
+             SELECT 1 FROM identra_processed_events
+             WHERE issuer=? AND event_type='fence:grant'
+               AND event_id IN (?,?)
+               AND processed_at>=?
+           )
+         )`,
+    )
+    .bind(
+      input.status,
+      securityVersion,
+      now,
+      input.issuer,
+      input.subject,
+      expectedSecurityVersion,
+      input.issuer,
+      encodedGrantFenceId,
+      rawGrantFenceId,
+      grantFenceInitiatedAtIso,
+      input.issuer,
+      encodedGrantFenceId,
+      rawGrantFenceId,
+      grantFenceInitiatedAtIso,
+    )
+    .run()
+  return result.meta.changes > 0
 }
 
 /**

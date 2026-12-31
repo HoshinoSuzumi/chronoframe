@@ -789,24 +789,12 @@ export async function applyIdentraWebhookResult(
     case 'grant.revoked': {
       // Persist grant-revocation fence atomically even when no link row exists yet,
       // so concurrent pre-revocation callbacks cannot create a surviving binding/session.
-      // Keep identra_identity_links.status intact (only permanent account deletion marks
-      // a link `revoked`) so fresh post-revocation re-consent can sign in cleanly.
+      // `grant.revoked` is a scoped event (it does not increment `securityVersion` and
+      // must not mutate `identra_identity_links.status` or `last_security_version`, so
+      // same-version/out-of-order user-state events like `user.deleted` or `user.frozen`
+      // still apply cleanly while fresh post-revocation re-consent can sign in again).
       statements.push(
         prepareIdentraGrantRevocationFence(db, issuer, event.sub, now),
-        db
-          .prepare(
-            `UPDATE identra_identity_links
-             SET last_security_version=MAX(last_security_version,?),
-                 updated_at=?
-             WHERE issuer=? AND subject=? AND last_security_version<?`,
-          )
-          .bind(
-            nextSecurityVersion,
-            now,
-            issuer,
-            event.sub,
-            nextSecurityVersion,
-          ),
       )
       appendInvalidatePendingOnboardingStatements(
         db,
