@@ -4,6 +4,7 @@ import {
   downloadPhotoFiles,
 } from '../../utils/photoDownload'
 import { photoLibraryPresentation } from '../../utils/photoLibraryPresentation'
+import { countPhotoTags, MAX_PHOTO_TAG_LENGTH } from '../../utils/bulkPhotoTags'
 import { useUploadQueue } from '../../composables/useUploadQueue'
 const consoleApi = useConsoleApi()
 
@@ -820,6 +821,93 @@ watch(
     if (isEmpty) rowRangeSelection.resetAnchor()
   },
 )
+
+// Bulk tag editing
+const isBulkTagsOpen = ref(false)
+const bulkTagPhotoIds = ref<string[]>([])
+const bulkTagsToAdd = ref<string[]>([])
+const bulkTagsToRemove = ref<string[]>([])
+const isSavingBulkTags = ref(false)
+const bulkTagProgress = ref(0)
+
+const bulkTagPhotos = computed<Photo[]>(() => {
+  const ids = new Set(bulkTagPhotoIds.value)
+  return (photos.value ?? []).filter((photo: Photo) => ids.has(photo.id))
+})
+
+const bulkRemovableTags = computed(() =>
+  countPhotoTags(bulkTagPhotos.value).map(({ tag, count }) => ({
+    label: `${tag} (${count})`,
+    value: tag,
+  })),
+)
+
+const openBulkTags = () => {
+  if (isSavingBulkTags.value) return
+  bulkTagPhotoIds.value = selectedPhotoRows.value.map(
+    (row: { original: Photo }) => row.original.id,
+  )
+  if (bulkTagPhotoIds.value.length === 0) return
+  bulkTagsToAdd.value = []
+  bulkTagsToRemove.value = []
+  bulkTagProgress.value = 0
+  isBulkTagsOpen.value = true
+}
+
+const saveBulkTags = async () => {
+  if (isSavingBulkTags.value) return
+  const change = {
+    add: normalizeTagList(bulkTagsToAdd.value),
+    remove: [...bulkTagsToRemove.value],
+  }
+  if (change.add.length === 0 && change.remove.length === 0) return
+
+  isSavingBulkTags.value = true
+  bulkTagProgress.value = 0
+  let updated = 0
+  let unchanged = 0
+  const failedIds: string[] = []
+  try {
+    // One at a time: every update rewrites the metadata inside the photo file.
+    // The server merges the change into its current record, and reports photos
+    // that no longer exist as errors, so every selected ID is accounted for.
+    for (const photoId of bulkTagPhotoIds.value) {
+      try {
+        const result = await consoleApi<{ unchanged?: boolean }>(
+          `/api/photos/${photoId}`,
+          { method: 'PUT', body: { tagChanges: change } },
+        )
+        if (result.unchanged) unchanged++
+        else updated++
+      } catch (error) {
+        console.error(`Failed to update tags of photo ${photoId}:`, error)
+        failedIds.push(photoId)
+      }
+      bulkTagProgress.value++
+    }
+
+    toast.add({
+      title: $t(
+        failedIds.length > 0
+          ? 'dashboard.photos.bulkTags.partialError'
+          : 'dashboard.photos.bulkTags.success',
+      ),
+      description: $t('dashboard.photos.bulkTags.result', {
+        updated,
+        unchanged,
+        failed: failedIds.length,
+      }),
+      color: failedIds.length > 0 ? 'error' : 'success',
+    })
+
+    await refresh()
+    // Keep only the failed photos selected, so they can be retried.
+    rowSelection.value = Object.fromEntries(failedIds.map((id) => [id, true]))
+    isBulkTagsOpen.value = false
+  } finally {
+    isSavingBulkTags.value = false
+  }
+}
 
 // 列可见性状态，选择结果保存在 localStorage，刷新后恢复
 const columnVisibility = useDashboardPhotoColumnVisibility()
@@ -2337,6 +2425,19 @@ onUnmounted(() => {
                 variant="ghost"
                 size="sm"
                 class="rounded-full text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800"
+                icon="tabler:tags"
+                :aria-label="$t('dashboard.photos.selection.editTags')"
+                @click="openBulkTags"
+              >
+                <span class="hidden sm:inline">{{
+                  $t('dashboard.photos.selection.editTags')
+                }}</span>
+              </UButton>
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                class="rounded-full text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800"
                 icon="tabler:refresh"
                 :aria-label="$t('dashboard.photos.selection.batchReprocess')"
                 @click="handleBatchReprocess"
@@ -2589,6 +2690,82 @@ onUnmounted(() => {
                 @click="addSelectedPhotosToAlbum"
               >
                 {{ $t('dashboard.photos.addToAlbum.confirm') }}
+              </UButton>
+            </div>
+          </template>
+        </UModal>
+
+        <UModal
+          v-model:open="isBulkTagsOpen"
+          :dismissible="!isSavingBulkTags"
+          :close="!isSavingBulkTags"
+          :title="$t('dashboard.photos.bulkTags.title')"
+          :description="
+            $t('dashboard.photos.bulkTags.description', {
+              photos: $t(
+                'plural.selectedPhoto',
+                { count: bulkTagPhotoIds.length },
+                bulkTagPhotoIds.length,
+              ),
+            })
+          "
+        >
+          <template #body>
+            <div class="space-y-4">
+              <UFormField :label="$t('dashboard.photos.bulkTags.addLabel')">
+                <UInputTags
+                  v-model="bulkTagsToAdd"
+                  :max-length="MAX_PHOTO_TAG_LENGTH"
+                  :placeholder="$t('dashboard.photos.bulkTags.addPlaceholder')"
+                  :disabled="isSavingBulkTags"
+                  add-on-blur
+                  add-on-paste
+                  delimiter=","
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField :label="$t('dashboard.photos.bulkTags.removeLabel')">
+                <USelectMenu
+                  v-model="bulkTagsToRemove"
+                  multiple
+                  :items="bulkRemovableTags"
+                  value-key="value"
+                  label-key="label"
+                  :placeholder="
+                    $t('dashboard.photos.bulkTags.removePlaceholder')
+                  "
+                  :disabled="isSavingBulkTags || bulkRemovableTags.length === 0"
+                  class="w-full"
+                />
+              </UFormField>
+              <UProgress
+                v-if="isSavingBulkTags"
+                :model-value="bulkTagProgress"
+                :max="bulkTagPhotoIds.length"
+                status
+              />
+            </div>
+          </template>
+          <template #footer>
+            <div class="flex w-full justify-end gap-2">
+              <UButton
+                variant="ghost"
+                color="neutral"
+                :disabled="isSavingBulkTags"
+                @click="isBulkTagsOpen = false"
+              >
+                {{ $t('dashboard.photos.bulkTags.cancel') }}
+              </UButton>
+              <UButton
+                icon="tabler:tags"
+                :loading="isSavingBulkTags"
+                :disabled="
+                  isSavingBulkTags ||
+                  (bulkTagsToAdd.length === 0 && bulkTagsToRemove.length === 0)
+                "
+                @click="saveBulkTags"
+              >
+                {{ $t('dashboard.photos.bulkTags.confirm') }}
               </UButton>
             </div>
           </template>

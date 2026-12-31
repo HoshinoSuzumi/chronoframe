@@ -683,7 +683,8 @@
         "batchEraseLocation": "Удалить данные о местоположении",
         "batchDownload": "Скачать",
         "batchDelete": "Удалить выбранные",
-        "addToAlbum": "Добавить в альбом"
+        "addToAlbum": "Добавить в альбом",
+        "editTags": "Изменить теги"
       },
       "slideover": {
         "title": "Загрузка фотографий",
@@ -915,6 +916,19 @@
         "allAlreadyPresent": "Все выбранные фотографии уже есть в этом альбоме.",
         "error": "Не удалось добавить фотографии в альбом",
         "partialError": "Запрос завершился ошибкой после: {processed}. Повторите попытку: дубликаты будут пропущены."
+      },
+      "bulkTags": {
+        "title": "Изменить теги",
+        "description": "Добавить или удалить теги: {photos}.",
+        "addLabel": "Добавить теги",
+        "addPlaceholder": "Введите тег и нажмите Enter",
+        "removeLabel": "Удалить теги",
+        "removePlaceholder": "Выберите теги для удаления",
+        "cancel": "Отмена",
+        "confirm": "Применить",
+        "success": "Теги обновлены",
+        "partialError": "Не все фото удалось обновить",
+        "result": "Обновлено: {updated} · без изменений: {unchanged} · ошибок: {failed}"
       }
     },
     "albums": {

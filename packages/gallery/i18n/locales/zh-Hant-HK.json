@@ -601,7 +601,8 @@
         "batchEraseLocation": "抹除位置資訊",
         "batchDownload": "批量下載",
         "batchDelete": "批量刪除",
-        "addToAlbum": "加入相簿"
+        "addToAlbum": "加入相簿",
+        "editTags": "編輯標籤"
       },
       "slideover": {
         "title": "上傳相片",
@@ -833,6 +834,19 @@
         "allAlreadyPresent": "所選相片均已在相簿中。",
         "error": "無法將相片加入相簿",
         "partialError": "請求在 {processed} 後失敗。可以安全重試，重複相片會被略過。"
+      },
+      "bulkTags": {
+        "title": "編輯標籤",
+        "description": "為{photos}新增或移除標籤。",
+        "addLabel": "新增標籤",
+        "addPlaceholder": "輸入標籤後按 Enter",
+        "removeLabel": "移除標籤",
+        "removePlaceholder": "選擇要移除的標籤",
+        "cancel": "取消",
+        "confirm": "套用",
+        "success": "標籤已更新",
+        "partialError": "部分照片更新失敗",
+        "result": "已更新 {updated} · 未變更 {unchanged} · 失敗 {failed}"
       }
     },
     "albums": {

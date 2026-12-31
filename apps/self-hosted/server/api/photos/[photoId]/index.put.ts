@@ -13,6 +13,13 @@ const bodySchema = z.object({
   title: z.string().trim().max(512).optional(),
   description: z.string().trim().max(2000).optional(),
   tags: z.array(z.string().trim().max(128)).max(64).optional(),
+  tagChanges: z
+    .object({
+      add: z.array(z.string().trim().max(128)).max(64),
+      // Imported EXIF tags can exceed the limit for new ones; keep them removable.
+      remove: z.array(z.string().trim().max(4096)).max(1000),
+    })
+    .optional(),
   location: z
     .union([
       z

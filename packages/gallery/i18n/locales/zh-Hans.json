@@ -679,7 +679,8 @@
         "batchEraseLocation": "抹除位置信息",
         "batchDownload": "批量下载",
         "batchDelete": "批量删除",
-        "addToAlbum": "添加到相册"
+        "addToAlbum": "添加到相册",
+        "editTags": "编辑标签"
       },
       "slideover": {
         "title": "上传照片",
@@ -911,6 +912,19 @@
         "allAlreadyPresent": "所选照片均已在相册中。",
         "error": "无法将照片添加到相册",
         "partialError": "请求在 {processed} 后失败。可以安全重试，重复照片会被跳过。"
+      },
+      "bulkTags": {
+        "title": "编辑标签",
+        "description": "为{photos}添加或移除标签。",
+        "addLabel": "添加标签",
+        "addPlaceholder": "输入标签后按回车",
+        "removeLabel": "移除标签",
+        "removePlaceholder": "选择要移除的标签",
+        "cancel": "取消",
+        "confirm": "应用",
+        "success": "标签已更新",
+        "partialError": "部分照片更新失败",
+        "result": "已更新 {updated} · 未变化 {unchanged} · 失败 {failed}"
       }
     },
     "albums": {

@@ -132,6 +132,12 @@ export interface PhotoMetadataInput {
   tags?: string[]
   location?: { latitude: number; longitude: number } | null
   rating?: number | null
+  /** Add or remove tags relative to the stored record, instead of replacing all. */
+  tagChanges?: PhotoTagChanges
+}
+export interface PhotoTagChanges {
+  add: readonly string[]
+  remove: readonly string[]
 }
 export type PhotoUpdate = Partial<
   Pick<
@@ -203,6 +209,32 @@ export function normalizePhotoMetadata(
   return normalized
 }
 
+/**
+ * Apply tag additions and removals, matching case-insensitively.
+ * Returns null when the resulting list equals the current one.
+ */
+export function applyPhotoTagChanges(
+  current: readonly string[],
+  { add, remove }: PhotoTagChanges,
+): string[] | null {
+  const key = (tag: string) => tag.trim().toLowerCase()
+  const added = new Map<string, string>()
+  for (const tag of add) {
+    if (key(tag) && !added.has(key(tag))) added.set(key(tag), tag.trim())
+  }
+  // A tag that is both removed and added keeps its existing spelling and place.
+  const removed = new Set(remove.map(key).filter((k) => !added.has(k)))
+  const next = current.filter((tag) => !removed.has(key(tag)))
+  const present = new Set(next.map(key))
+  for (const [k, tag] of added) {
+    if (!present.has(k)) next.push(tag)
+  }
+  const same =
+    next.length === current.length &&
+    next.every((tag, index) => tag === current[index])
+  return same ? null : next
+}
+
 /** Coordinate metadata edits and best-effort file cleanup without runtime globals. */
 export function createPhotoWriter(deps: {
   repository: PhotoWriteRepository
@@ -248,6 +280,22 @@ export function createPhotoWriter(deps: {
           'dashboard.photos.messages.noStorageKey',
         )
       const input = normalizePhotoMetadata(raw)
+      if (input.tagChanges) {
+        if (input.tags !== undefined)
+          throw new CoreError(400, 'Use either tags or tagChanges')
+        // Merged with the record read above; its version guards the write.
+        const tags = applyPhotoTagChanges(photo.tags ?? [], input.tagChanges)
+        // Imported photos may already exceed the limit; only block growth.
+        if (tags && tags.length > Math.max(64, photo.tags?.length ?? 0))
+          throw new CoreError(400, 'Too many tags')
+        if (tags) input.tags = tags
+        else if (
+          Object.entries(raw).every(
+            ([name, value]) => name === 'tagChanges' || value === undefined,
+          )
+        )
+          return { success: true, unchanged: true }
+      }
       const edited = await deps.editMetadata(photo, input)
       const update: PhotoUpdate = {
         exif: edited.exif,
