@@ -30,7 +30,7 @@ export class StorageProviderFactory {
       case 'local':
         return new LocalStorageProvider(config, logger)
       case 'openlist':
-        return new OpenListStorageProvider(config as any, logger)
+        return new OpenListStorageProvider(config, logger)
       default:
         throw new Error(`Unknown storage provider`)
     }

@@ -765,13 +765,13 @@
         "batchNoUrl": "No photos with download URLs available",
         "batchPartialUrl": "Only {count} out of {total} photos have download URLs available",
         "downloadStarted": "Download started",
-        "downloadingCount": "Downloading {count} photo(s)...",
+        "downloadingCount": "Downloading {count} file(s)...",
         "batchDownloadSuccess": "Batch download completed successfully",
         "batchDownloadFailed": "Batch download failed",
         "batchDownloadPartial": "Batch download completed with some failures",
-        "downloadedCount": "Downloaded {count} photo(s)",
-        "downloadFailedCount": "Failed to download {count} photo(s)",
-        "downloadPartialCount": "Downloaded {success} photo(s), {failed} failed",
+        "downloadedCount": "Downloaded {count} file(s)",
+        "downloadFailedCount": "Failed to download {count} file(s)",
+        "downloadPartialCount": "Downloaded {success} file(s), {failed} failed",
         "warning": "Warning",
         "error": "An error occurred",
         "deleteFailed": "Failed to delete photo",
@@ -1523,30 +1523,6 @@
         "token": {
           "label": "Authentication Token",
           "description": "OpenList API authentication token"
-        },
-        "uploadEndpoint": {
-          "label": "Upload Endpoint",
-          "description": "API endpoint for uploading files (default: /api/fs/put)"
-        },
-        "downloadEndpoint": {
-          "label": "Download Endpoint",
-          "description": "API endpoint for downloading files (optional)"
-        },
-        "listEndpoint": {
-          "label": "List Endpoint",
-          "description": "API endpoint for listing files (optional)"
-        },
-        "deleteEndpoint": {
-          "label": "Delete Endpoint",
-          "description": "API endpoint for deleting files (default: /api/fs/remove)"
-        },
-        "metaEndpoint": {
-          "label": "Meta Endpoint",
-          "description": "API endpoint for retrieving file metadata (default: /api/fs/get)"
-        },
-        "pathField": {
-          "label": "Path Field Name",
-          "description": "Parameter name for file path in API requests (default: path)"
         },
         "cdnUrl": {
           "label": "CDN URL",

@@ -177,42 +177,6 @@ export default defineWizardHandler(async (event) => {
         defaultValue: '',
         label: 'settings.storage.openlist.cdnUrl.label',
       },
-      {
-        key: 'openlist.uploadEndpoint',
-        type: 'string',
-        defaultValue: '/api/fs/put',
-        label: 'settings.storage.openlist.uploadEndpoint.label',
-      },
-      {
-        key: 'openlist.downloadEndpoint',
-        type: 'string',
-        defaultValue: '',
-        label: 'settings.storage.openlist.downloadEndpoint.label',
-      },
-      {
-        key: 'openlist.listEndpoint',
-        type: 'string',
-        defaultValue: '',
-        label: 'settings.storage.openlist.listEndpoint.label',
-      },
-      {
-        key: 'openlist.deleteEndpoint',
-        type: 'string',
-        defaultValue: '/api/fs/remove',
-        label: 'settings.storage.openlist.deleteEndpoint.label',
-      },
-      {
-        key: 'openlist.metaEndpoint',
-        type: 'string',
-        defaultValue: '/api/fs/get',
-        label: 'settings.storage.openlist.metaEndpoint.label',
-      },
-      {
-        key: 'openlist.pathField',
-        type: 'string',
-        defaultValue: 'path',
-        label: 'settings.storage.openlist.pathField.label',
-      },
     ]
 
     const fields = storageFields.map((field) => {

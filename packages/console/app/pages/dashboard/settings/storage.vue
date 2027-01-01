@@ -202,12 +202,6 @@ const currentStorageSchema = computed(() => {
         baseUrl: z.string().min(1, requiredMsg),
         rootPath: z.string().min(1, requiredMsg),
         token: z.string().min(1, requiredMsg),
-        uploadEndpoint: z.string().default('/api/fs/put').optional(),
-        downloadEndpoint: z.string().optional(),
-        listEndpoint: z.string().optional(),
-        deleteEndpoint: z.string().default('/api/fs/remove').optional(),
-        metaEndpoint: z.string().default('/api/fs/get').optional(),
-        pathField: z.string().default('path').optional(),
         cdnUrl: z.string().optional(),
       })
     case 's3':
@@ -243,12 +237,6 @@ const getStorageConfigDefaults = (provider: string): Partial<StorageConfig> => {
         baseUrl: '',
         rootPath: '',
         token: '',
-        uploadEndpoint: '/api/fs/put',
-        deleteEndpoint: '/api/fs/remove',
-        metaEndpoint: '/api/fs/get',
-        pathField: 'path',
-        downloadEndpoint: '',
-        listEndpoint: '',
         cdnUrl: '',
       } as any
     case 's3':
@@ -304,30 +292,6 @@ const storageFieldsConfig = computed<Record<string, any>>(() => {
           label: $t(`${baseKey}.token.label`),
           description: $t(`${baseKey}.token.description`),
         },
-        uploadEndpoint: {
-          label: $t(`${baseKey}.uploadEndpoint.label`),
-          description: $t(`${baseKey}.uploadEndpoint.description`),
-        },
-        downloadEndpoint: {
-          label: $t(`${baseKey}.downloadEndpoint.label`),
-          description: $t(`${baseKey}.downloadEndpoint.description`),
-        },
-        listEndpoint: {
-          label: $t(`${baseKey}.listEndpoint.label`),
-          description: $t(`${baseKey}.listEndpoint.description`),
-        },
-        deleteEndpoint: {
-          label: $t(`${baseKey}.deleteEndpoint.label`),
-          description: $t(`${baseKey}.deleteEndpoint.description`),
-        },
-        metaEndpoint: {
-          label: $t(`${baseKey}.metaEndpoint.label`),
-          description: $t(`${baseKey}.metaEndpoint.description`),
-        },
-        pathField: {
-          label: $t(`${baseKey}.pathField.label`),
-          description: $t(`${baseKey}.pathField.description`),
-        },
         cdnUrl: {
           label: $t(`${baseKey}.cdnUrl.label`),
           description: $t(`${baseKey}.cdnUrl.description`),
@@ -382,15 +346,7 @@ const advancedFields = computed(() => {
     case 'local':
       return ['baseUrl', 'prefix']
     case 'openlist':
-      return [
-        'uploadEndpoint',
-        'downloadEndpoint',
-        'listEndpoint',
-        'deleteEndpoint',
-        'metaEndpoint',
-        'pathField',
-        'cdnUrl',
-      ]
+      return ['cdnUrl']
     default:
       return ['prefix', 'cdnUrl', 'forcePathStyle', 'maxKeys']
   }

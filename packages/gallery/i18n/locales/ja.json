@@ -687,13 +687,13 @@
         "batchNoUrl": "ダウンロードURLが利用可能な写真がありません",
         "batchPartialUrl": "{count}枚の写真（合計{total}枚）のみダウンロードURLが利用可能です",
         "downloadStarted": "ダウンロード開始",
-        "downloadingCount": "{count}枚の写真をダウンロード中...",
+        "downloadingCount": "{count}件のファイルをダウンロード中...",
         "batchDownloadSuccess": "一括ダウンロード完了",
         "batchDownloadFailed": "一括ダウンロードに失敗しました",
         "batchDownloadPartial": "一括ダウンロードが完了しましたが、一部失敗しました",
-        "downloadedCount": "{count}枚の写真をダウンロードしました",
-        "downloadFailedCount": "{count}枚の写真のダウンロードに失敗しました",
-        "downloadPartialCount": "{success}枚の写真をダウンロードしました。{failed}枚失敗しました",
+        "downloadedCount": "{count}件のファイルをダウンロードしました",
+        "downloadFailedCount": "{count}件のファイルのダウンロードに失敗しました",
+        "downloadPartialCount": "{success}件のファイルをダウンロードしました。{failed}件失敗しました",
         "warning": "警告",
         "error": "エラーが発生しました",
         "deleteFailed": "写真の削除に失敗しました",
@@ -1445,30 +1445,6 @@
         "token": {
           "label": "認証トークン",
           "description": "OpenList API の認証トークン"
-        },
-        "uploadEndpoint": {
-          "label": "アップロードエンドポイント",
-          "description": "ファイルをアップロードするための API エンドポイント（デフォルト：/api/fs/put）"
-        },
-        "downloadEndpoint": {
-          "label": "ダウンロードエンドポイント",
-          "description": "ファイルをダウンロードするための API エンドポイント（オプション）"
-        },
-        "listEndpoint": {
-          "label": "リストエンドポイント",
-          "description": "ファイルをリストアップするための API エンドポイント（オプション）"
-        },
-        "deleteEndpoint": {
-          "label": "削除エンドポイント",
-          "description": "ファイルを削除するための API エンドポイント（デフォルト：/api/fs/remove）"
-        },
-        "metaEndpoint": {
-          "label": "メタデータエンドポイント",
-          "description": "ファイルメタデータを取得するための API エンドポイント（デフォルト：/api/fs/get）"
-        },
-        "pathField": {
-          "label": "パスフィールド名",
-          "description": "API リクエストのファイルパスパラメータ名（デフォルト：path）"
         },
         "cdnUrl": {
           "label": "CDN URL",

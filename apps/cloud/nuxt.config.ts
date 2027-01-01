@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { mkdirSync } from 'node:fs'
 const galleryPages = fileURLToPath(
   new URL('../../packages/gallery/app/pages/', import.meta.url),
-)
+).replaceAll('\\', '/')
 export default defineNuxtConfig({
   ...sharedUi,
   modules: [...sharedUi.modules, '@nuxt/fonts'],
@@ -97,6 +97,8 @@ export default defineNuxtConfig({
       emailFrom: '',
       storageSecret: '',
       s3EndpointHosts: '',
+      identraAllowInsecureHttp: '',
+      identraEncryptionKey: '',
     },
   },
   css: ['~/assets/cloud.css'],
@@ -135,7 +137,11 @@ export default defineNuxtConfig({
     'pages:extend'(pages) {
       // The portal shares console capabilities, not the public gallery route tree.
       for (let index = pages.length - 1; index >= 0; index--) {
-        if (pages[index]?.file?.startsWith(galleryPages)) pages.splice(index, 1)
+        if (
+          pages[index]?.file?.replaceAll('\\', '/').startsWith(galleryPages)
+        ) {
+          pages.splice(index, 1)
+        }
       }
     },
   },

@@ -765,12 +765,12 @@
         "batchNoUrl": "Нет фотографий со ссылками для скачивания",
         "batchPartialUrl": "Ссылки для скачивания есть только у {count} из {total} фотографий",
         "downloadStarted": "Скачивание началось",
-        "downloadingCount": "Скачивание фотографий: {count}…",
+        "downloadingCount": "Скачивание файлов: {count}…",
         "batchDownloadSuccess": "Пакетное скачивание завершено",
         "batchDownloadFailed": "Не удалось выполнить пакетное скачивание",
         "batchDownloadPartial": "Пакетное скачивание завершено с ошибками",
-        "downloadedCount": "Скачано фотографий: {count}",
-        "downloadFailedCount": "Не удалось скачать фотографий: {count}",
+        "downloadedCount": "Скачано файлов: {count}",
+        "downloadFailedCount": "Не удалось скачать файлов: {count}",
         "downloadPartialCount": "Скачано: {success}, с ошибками: {failed}",
         "warning": "Предупреждение",
         "error": "Произошла ошибка",
@@ -1523,30 +1523,6 @@
         "token": {
           "label": "Токен авторизации",
           "description": "Токен авторизации API OpenList"
-        },
-        "uploadEndpoint": {
-          "label": "Эндпоинт загрузки",
-          "description": "Эндпоинт API для загрузки файлов (по умолчанию: /api/fs/put)"
-        },
-        "downloadEndpoint": {
-          "label": "Эндпоинт скачивания",
-          "description": "Эндпоинт API для скачивания файлов (необязательно)"
-        },
-        "listEndpoint": {
-          "label": "Эндпоинт списка файлов",
-          "description": "Эндпоинт API для получения списка файлов (необязательно)"
-        },
-        "deleteEndpoint": {
-          "label": "Эндпоинт удаления",
-          "description": "Эндпоинт API для удаления файлов (по умолчанию: /api/fs/remove)"
-        },
-        "metaEndpoint": {
-          "label": "Эндпоинт метаданных",
-          "description": "Эндпоинт API для получения метаданных файла (по умолчанию: /api/fs/get)"
-        },
-        "pathField": {
-          "label": "Название поля пути",
-          "description": "Название параметра пути к файлу в запросах API (по умолчанию: path)"
         },
         "cdnUrl": {
           "label": "URL CDN",

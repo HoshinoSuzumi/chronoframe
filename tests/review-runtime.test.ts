@@ -7,6 +7,7 @@ import ts from 'typescript'
 import sharp from 'sharp'
 import { DEFAULT_SITE } from '@chronoframe/core'
 import { openDatabase, tables, reserveResource } from '@chronoframe/database'
+import { heifContentType } from '../apps/self-hosted/server/utils/local-media.ts'
 
 const require = createRequire(import.meta.url)
 function load(
@@ -505,13 +506,22 @@ test('HEIC metadata publication retains the derived JPEG target rather than its 
         .jpeg()
         .toBuffer()
       let fetches = 0
+      let kind = 'original'
+      let admin = false
+      const headers = new Headers()
       const imageRoute = load(
         'apps/self-hosted/server/routes/image/[...key].get.ts',
         {
           '../../utils/object-storage': {
             storageForPhoto: async () => provider,
+            storageForReference: async () => provider,
           },
-          '../../utils/local-media': {},
+          '../../utils/local-media': { heifContentType },
+          '../../utils/require-admin': {
+            requireAdminSession: async () => {
+              if (!admin) throw new Error('Admin privileges required')
+            },
+          },
           '../../utils/album-access': { assertPhotoAccess: async () => false },
           '../../utils/db': { tables, useDB: () => db },
         },
@@ -519,11 +529,12 @@ test('HEIC metadata publication retains the derived JPEG target rather than its 
           eventHandler: (handler: unknown) => handler,
           useStorageProvider: () => ({ storageProvider: provider }),
           URL,
-          getRouterParam: () => `__photo__/${id}/original`,
+          getRouterParam: () => `__photo__/${id}/${kind}`,
           getRequestURL: () =>
             new URL(`https://app.example.com/image/__photo__/${id}/original`),
           getHeader: () => undefined,
-          setHeader: () => {},
+          setHeader: (_event: unknown, name: string, value: string) =>
+            headers.set(name, value),
           fetch: async (url: string) => {
             fetches++
             assert.equal(url, target)
@@ -543,6 +554,13 @@ test('HEIC metadata publication retains the derived JPEG target rather than its 
       ).default
       const displayed = await imageRoute({ node: { res: {} } })
       assert.deepEqual(displayed, jpeg)
+      assert.equal(headers.get('content-type'), 'image/jpeg')
+      kind = 'source'
+      await assert.rejects(imageRoute({}), /Admin privileges required/)
+      admin = true
+      assert.deepEqual(await imageRoute({}), fixture)
+      assert.equal(headers.get('content-type'), 'image/heic')
+      assert.equal(headers.get('cache-control'), 'private, no-store')
       assert.equal(fetches, 1)
     }
   } finally {

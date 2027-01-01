@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import ts from 'typescript'
+import { isProcessorAction } from '@chronoframe/contracts/processor'
+import { accountRouteAllowed } from '../apps/cloud/server/utils/account-routes.ts'
 import {
   createPlatformAccess,
   normalizeSiteHost,
@@ -150,4 +154,78 @@ test('visitor grants cannot cross sites, albums, password revisions or expiry', 
   assert.equal(hasSiteVisitorGrant(one, grants, 6, 'current', 100), false)
   assert.equal(hasSiteVisitorGrant(one, grants, 5, 'rotated', 100), false)
   assert.equal(hasSiteVisitorGrant(one, grants, 5, 'current', 200), false)
+})
+
+test('platform boundary middleware allows all /api/auth/identra/* endpoints while blocking unknown identra subpaths', () => {
+  const source = readFileSync(
+    new URL(
+      '../apps/cloud/server/middleware/platform-boundary.ts',
+      import.meta.url,
+    ),
+    'utf8',
+  ).replace(/^import[^\n]*\n/gm, '')
+  const code = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText
+  const handler = new Function(
+    'exports',
+    'isProcessorAction',
+    'accountRouteAllowed',
+    'defineEventHandler',
+    'setResponseHeader',
+    'getRequestURL',
+    'createError',
+    code + ';return exports.default',
+  )(
+    {},
+    isProcessorAction,
+    accountRouteAllowed,
+    (fn: unknown) => fn,
+    () => {},
+    (event: { path: string }) =>
+      new URL(event.path, 'https://app.chronoframe.art'),
+    (value: unknown) => value,
+  )
+
+  for (const [path, method] of [
+    ['/api/auth/identra/config', 'GET'],
+    ['/api/auth/identra/login', 'GET'],
+    ['/api/auth/identra/link', 'GET'],
+    ['/api/auth/identra/link', 'DELETE'],
+    ['/api/auth/identra/link/status', 'GET'],
+    ['/api/auth/identra/callback', 'GET'],
+    ['/api/auth/identra/onboarding/ob_validToken_1234', 'GET'],
+    ['/api/auth/identra/onboarding/send-code', 'POST'],
+    ['/api/auth/identra/complete-onboarding', 'POST'],
+    ['/api/auth/identra/sync-avatar', 'POST'],
+    ['/api/auth/identra/prepare-logout', 'POST'],
+    ['/api/auth/identra/backchannel-logout', 'POST'],
+    ['/api/auth/identra/webhook', 'POST'],
+  ] as const) {
+    assert.doesNotThrow(
+      () => handler({ path, method }),
+      `Expected ${method} ${path} to pass platform boundary`,
+    )
+  }
+
+  for (const path of [
+    '/api/auth/identra',
+    '/api/auth/identra/unknown',
+    '/api/auth/identra/onboarding/short',
+    '/api/auth/identra/onboarding/bad%20token',
+    '/api/auth/identra/link/extra',
+  ]) {
+    assert.throws(
+      () => handler({ path, method: 'GET' }),
+      (error: unknown) =>
+        typeof error === 'object' &&
+        error !== null &&
+        'statusCode' in error &&
+        error.statusCode === 503,
+      `Expected ${path} to be blocked with 503`,
+    )
+  }
 })

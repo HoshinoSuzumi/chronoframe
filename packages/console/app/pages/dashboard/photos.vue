@@ -1,4 +1,8 @@
 <script lang="ts" setup>
+import {
+  planPhotoDownloads,
+  downloadPhotoFiles,
+} from '../../utils/photoDownload'
 import { photoLibraryPresentation } from '../../utils/photoLibraryPresentation'
 import { useUploadQueue } from '../../composables/useUploadQueue'
 const consoleApi = useConsoleApi()
@@ -1893,10 +1897,10 @@ const handleBatchEraseLocation = async () => {
 }
 
 // 批量下载照片
+const isDownloading = ref(false)
 const handleBatchDownload = async () => {
-  const selectedRowModel = { rows: selectedPhotoRows.value }
-  const selectedPhotos =
-    selectedRowModel?.rows.map((row: any) => row.original) || []
+  if (isDownloading.value) return
+  const selectedPhotos = selectedPhotoRows.value.map((row) => row.original)
 
   if (selectedPhotos.length === 0) {
     toast.add({
@@ -1907,9 +1911,8 @@ const handleBatchDownload = async () => {
     return
   }
 
-  // 检查所有选中照片是否都有 originalUrl
   const photosWithUrl = selectedPhotos.filter(
-    (photo: Photo) => photo.originalUrl,
+    (photo) => photo.downloadUrl || photo.originalUrl,
   )
   if (photosWithUrl.length === 0) {
     toast.add({
@@ -1931,83 +1934,57 @@ const handleBatchDownload = async () => {
     })
   }
 
+  const files = planPhotoDownloads(photosWithUrl)
+  isDownloading.value = true
   const downloadToast = toast.add({
+    duration: 0,
     title: $t('dashboard.photos.messages.downloadStarted'),
     description: $t('dashboard.photos.messages.downloadingCount', {
-      count: photosWithUrl.length,
+      count: files.length,
     }),
     color: 'info',
   })
 
-  let successCount = 0
-  let failureCount = 0
-
   try {
-    for (const photo of photosWithUrl) {
-      try {
-        const response = await fetch(photo.downloadUrl || photo.originalUrl!)
-        if (!response.ok) {
-          failureCount++
-          continue
-        }
-
-        const blob = await response.blob()
-        const url = window.URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = url
-        const extension =
-          blob.type === 'image/jxl'
-            ? 'jxl'
-            : photo.originalUrl!.split('.').pop() || 'jpg'
-        link.download = `${photo.title || `photo-${photo.id}`}.${extension}`
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        window.URL.revokeObjectURL(url)
-        successCount++
-
-        // 为了避免浏览器限制，每个下载之间加入短延迟
-        await new Promise((resolve) => setTimeout(resolve, 200))
-      } catch (error) {
-        console.error(`Failed to download photo ${photo.id}:`, error)
-        failureCount++
-      }
-    }
-
-    // 更新提示信息
-    if (successCount === photosWithUrl.length) {
+    const success = await downloadPhotoFiles(files, (current) => {
       toast.update(downloadToast.id, {
-        title: $t('dashboard.photos.messages.batchDownloadSuccess'),
-        description: $t('dashboard.photos.messages.downloadedCount', {
-          count: successCount,
+        description: $t('dashboard.photos.messages.downloadingCount', {
+          count: current + '/' + files.length,
         }),
-        color: 'success',
       })
-    } else if (failureCount === photosWithUrl.length) {
-      toast.update(downloadToast.id, {
-        title: $t('dashboard.photos.messages.batchDownloadFailed'),
-        description: $t('dashboard.photos.messages.downloadFailedCount', {
-          count: failureCount,
-        }),
-        color: 'error',
-      })
-    } else {
-      toast.update(downloadToast.id, {
+    })
+    const failed = files.length - success
+    if (failed) {
+      toast.add({
         title: $t('dashboard.photos.messages.batchDownloadPartial'),
         description: $t('dashboard.photos.messages.downloadPartialCount', {
-          success: successCount,
-          failed: failureCount,
+          success,
+          failed,
         }),
         color: 'warning',
       })
+    } else {
+      toast.add({
+        title: $t('dashboard.photos.messages.batchDownloadSuccess'),
+        description: $t('dashboard.photos.messages.downloadedCount', {
+          count: success,
+        }),
+        color: 'success',
+      })
     }
-  } catch (error: any) {
-    console.error('批量下载出错:', error)
-    toast.update(downloadToast.id, {
-      title: $t('dashboard.photos.messages.error'),
-      description: error.message || $t('dashboard.photos.messages.error'),
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return
+    console.error('Failed to download originals:', error)
+    toast.add({
+      title: $t('dashboard.photos.messages.batchDownloadFailed'),
+      description: $t('dashboard.photos.messages.downloadFailedCount', {
+        count: files.length,
+      }),
       color: 'error',
     })
+  } finally {
+    toast.remove(downloadToast.id)
+    isDownloading.value = false
   }
 }
 
@@ -2392,6 +2369,7 @@ onUnmounted(() => {
                 class="rounded-full text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:text-white dark:hover:bg-neutral-800"
                 icon="tabler:download"
                 :aria-label="$t('dashboard.photos.selection.batchDownload')"
+                :loading="isDownloading"
                 @click="handleBatchDownload"
               >
                 <span class="hidden sm:inline">{{

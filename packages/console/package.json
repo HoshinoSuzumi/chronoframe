@@ -12,6 +12,7 @@
     "@chronoframe/gallery": "workspace:*",
     "@nuxt/ui": "^4.11.3",
     "@vueuse/core": "^14.4.0",
+    "client-zip": "2.6.0",
     "driver.js": "^1.9.0",
     "es-toolkit": "^1.52.0",
     "motion-v": "^2.6.0",

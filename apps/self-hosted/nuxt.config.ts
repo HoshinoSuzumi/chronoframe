@@ -100,27 +100,11 @@ export default defineNuxtConfig({
         baseUrl: '',
         rootPath: '',
         token: '',
-        endpoints: {
-          upload: '/api/fs/put',
-          download: '',
-          list: '',
-          delete: '/api/fs/remove',
-          meta: '/api/fs/get',
-        },
-        pathField: 'path',
         cdnUrl: '',
       } as {
         baseUrl: string
         rootPath: string
         token: string
-        endpoints: {
-          upload: string
-          download: string
-          list: string
-          delete: string
-          meta: string
-        }
-        pathField: string
         cdnUrl: string
       },
     },
@@ -159,6 +143,7 @@ export default defineNuxtConfig({
         '@indoorequal/vue-maplibre-gl',
         '@yeger/vue-masonry-wall',
         'dayjs', // CJS
+        'dayjs/locale/ar', // CJS
         'dayjs/locale/en', // CJS
         'dayjs/locale/ja', // CJS
         'dayjs/locale/ru', // CJS

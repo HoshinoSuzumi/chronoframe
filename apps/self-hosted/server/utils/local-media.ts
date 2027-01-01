@@ -3,6 +3,12 @@ import { createReadStream, promises as fs } from 'node:fs'
 import { createError, getHeader, setHeader, sendStream, type H3Event } from 'h3'
 import type { LocalStorageConfig } from '@chronoframe/contracts/storage'
 
+export function heifContentType(key?: string | null) {
+  if (!key) return
+  if (/\.heic$/i.test(key)) return 'image/heic'
+  if (/\.(heif|hif)$/i.test(key)) return 'image/heif'
+}
+
 const guessContentType = (filePath: string): string => {
   const ext = (filePath.split('.').pop() || '').toLowerCase()
   switch (ext) {
@@ -29,7 +35,7 @@ const guessContentType = (filePath: string): string => {
     case 'json':
       return 'application/json'
     default:
-      return 'application/octet-stream'
+      return heifContentType(filePath) ?? 'application/octet-stream'
   }
 }
 

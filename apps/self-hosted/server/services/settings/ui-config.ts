@@ -365,40 +365,6 @@ export const STORAGE_SETTINGS_UI: Record<string, FieldUIConfig> = {
     help: 'settings.storage.openlist.cdnUrl.description',
     visibleIf: { fieldKey: 'provider', value: 'openlist' },
   },
-  'openlist.uploadEndpoint': {
-    type: 'input',
-    placeholder: '/api/fs/put',
-    help: 'settings.storage.openlist.uploadEndpoint.description',
-    visibleIf: { fieldKey: 'provider', value: 'openlist' },
-  },
-  'openlist.downloadEndpoint': {
-    type: 'input',
-    help: 'settings.storage.openlist.downloadEndpoint.description',
-    visibleIf: { fieldKey: 'provider', value: 'openlist' },
-  },
-  'openlist.listEndpoint': {
-    type: 'input',
-    help: 'settings.storage.openlist.listEndpoint.description',
-    visibleIf: { fieldKey: 'provider', value: 'openlist' },
-  },
-  'openlist.deleteEndpoint': {
-    type: 'input',
-    placeholder: '/api/fs/remove',
-    help: 'settings.storage.openlist.deleteEndpoint.description',
-    visibleIf: { fieldKey: 'provider', value: 'openlist' },
-  },
-  'openlist.metaEndpoint': {
-    type: 'input',
-    placeholder: '/api/fs/get',
-    help: 'settings.storage.openlist.metaEndpoint.description',
-    visibleIf: { fieldKey: 'provider', value: 'openlist' },
-  },
-  'openlist.pathField': {
-    type: 'input',
-    placeholder: 'path',
-    help: 'settings.storage.openlist.pathField.description',
-    visibleIf: { fieldKey: 'provider', value: 'openlist' },
-  },
 }
 
 /**
