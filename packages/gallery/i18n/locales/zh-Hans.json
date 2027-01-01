@@ -869,7 +869,8 @@
         },
         "actions": {
           "abort": "中止",
-          "clear": "清除"
+          "clear": "清除",
+          "retry": "重试"
         },
         "progress": {
           "upload": "上传进度",
@@ -893,6 +894,8 @@
         },
         "actions": {
           "clearCompleted": "清除已完成",
+          "clearFailed": "清除失败",
+          "retryFailed": "重试可重试的失败",
           "clearAll": "清除全部",
           "goToQueue": "队列"
         }

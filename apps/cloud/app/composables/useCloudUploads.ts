@@ -107,6 +107,10 @@ function createCloudUploads() {
         ? t('cloud.ui.' + job.state)
         : undefined
     entry.warning = undefined
+    // The file was already published when a job exists, so re-running the
+    // queue entry would upload a second copy under a fresh request id.
+    // Processing failures retry through the job, not the queue.
+    if (['failed', 'cancelled'].includes(job.state)) entry.retryable = false
     if (previous !== entry.status) revision.value++
   }
 
@@ -411,6 +415,11 @@ function createCloudUploads() {
     queue.clearCompleted()
     for (const id of before) if (!queue.uploadingFiles.value.has(id)) remove(id)
   }
+  function clearFailed() {
+    const before = [...queue.uploadingFiles.value.keys()]
+    queue.clearFailed()
+    for (const id of before) if (!queue.uploadingFiles.value.has(id)) remove(id)
+  }
   function clearAll() {
     for (const id of queue.uploadingFiles.value.keys()) remove(id)
   }
@@ -470,6 +479,7 @@ function createCloudUploads() {
     enqueue,
     remove,
     clearCompleted,
+    clearFailed,
     clearAll,
     trackJobs,
     tracked,

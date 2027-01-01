@@ -54,6 +54,7 @@ function selectAll(value: boolean | 'indeterminate') {
             <MasonryItemPhoto
               :photo="photo"
               :index="index"
+              show-mobile-caption
               @open-viewer="emit('preview', photo)"
             />
             <input

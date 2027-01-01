@@ -9,6 +9,13 @@ import {
 import { canFallbackToSingleUpload } from '../packages/storage/src/multipart-fallback.ts'
 import { photoTitleFromFileName } from '../packages/contracts/src/photo.ts'
 import { resolveUploadContentType } from '../packages/contracts/src/upload.ts'
+import {
+  UploadQueueStatus,
+  isClearableUploadStatus,
+  isDismissibleUploadStatus,
+  isFailedUploadStatus,
+} from '../packages/gallery/shared/utils/upload-status.ts'
+import type { UploadingFile } from '../packages/gallery/shared/types/uploading-file.ts'
 
 test('JPEG XL upload resolves missing and generic MIME types by filename', () => {
   assert.equal(resolveUploadContentType('photo.JXL'), 'image/jxl')
@@ -511,6 +518,246 @@ test('shared floating queue tracks processing, retry and deletion without resurr
   } finally {
     runtime.dispose()
   }
+})
+
+test('clear-completed and clear-failed predicates never overlap other states', () => {
+  const all = Object.values(UploadQueueStatus)
+  assert.deepEqual(all.filter(isClearableUploadStatus), [
+    UploadQueueStatus.Completed,
+  ])
+  assert.deepEqual(all.filter(isFailedUploadStatus), [UploadQueueStatus.Error])
+  assert.deepEqual(all.filter(isDismissibleUploadStatus), [
+    UploadQueueStatus.Completed,
+    UploadQueueStatus.Error,
+    UploadQueueStatus.Skipped,
+    UploadQueueStatus.Blocked,
+  ])
+})
+
+test('queue clears completed and failed separately and retries failures in place', async () => {
+  const scope = effectScope()
+  const { useUploadQueue } = loadUploadCode(
+    'packages/console/app/composables/useUploadQueue.ts',
+  )
+  const queue = scope.run(() => useUploadQueue())!
+  const attempts = new Map<string, number>()
+  const seenOptions: Array<[string, number | undefined, boolean | undefined]> =
+    []
+  try {
+    await queue.enqueue(
+      ['ok.jpg', 'bad.jpg', 'bad2.jpg', 'skip.jpg', 'block.jpg'].map(
+        (name) => new File(['x'], name),
+      ),
+      async (entry: UploadingFile) => {
+        // Mirror the dashboard wrapper: capture options on first run, replay
+        // the stored values on retry.
+        if (entry.eraseLocation === undefined) {
+          entry.albumId = 7
+          entry.eraseLocation = true
+        }
+        seenOptions.push([entry.fileName, entry.albumId, entry.eraseLocation])
+        const attempt = (attempts.get(entry.fileName) ?? 0) + 1
+        attempts.set(entry.fileName, attempt)
+        if (entry.fileName === 'ok.jpg')
+          entry.status = UploadQueueStatus.Completed
+        else if (entry.fileName === 'skip.jpg')
+          entry.status = UploadQueueStatus.Skipped
+        else if (entry.fileName === 'block.jpg')
+          entry.status = UploadQueueStatus.Blocked
+        else if (entry.fileName === 'bad.jpg' && attempt > 1)
+          entry.status = UploadQueueStatus.Completed
+        else throw new Error('network down')
+      },
+    )
+    const byName = (name: string) =>
+      [...queue.uploadingFiles.value.values()].find(
+        (entry: UploadingFile) => entry.fileName === name,
+      )!
+    assert.equal(byName('bad.jpg').status, 'error')
+    assert.equal(byName('bad.jpg').retryable, true)
+
+    // Clearing completed must not take failures (or skipped/blocked) with it.
+    queue.clearCompleted()
+    assert.equal(byName('ok.jpg'), undefined)
+    assert.equal(queue.uploadingFiles.value.size, 4)
+
+    // Only failed entries can retry; a second click while scheduled is a no-op.
+    assert.equal(queue.retry(byName('skip.jpg').fileId), false)
+    assert.equal(queue.retry(byName('block.jpg').fileId), false)
+    assert.equal(queue.retry('missing'), false)
+    assert.equal(queue.retry(byName('bad.jpg').fileId), true)
+    assert.equal(byName('bad.jpg').status, 'waiting')
+    assert.equal(byName('bad.jpg').error, undefined)
+    assert.equal(queue.retry(byName('bad.jpg').fileId), false)
+    await tick()
+    await tick()
+    assert.equal(byName('bad.jpg').status, 'completed')
+    assert.equal(attempts.get('bad.jpg'), 2)
+    // Both attempts saw the options captured at enqueue time.
+    assert.deepEqual(
+      seenOptions.filter(([name]) => name === 'bad.jpg'),
+      [
+        ['bad.jpg', 7, true],
+        ['bad.jpg', 7, true],
+      ],
+    )
+
+    // Clearing failed removes only the remaining failure.
+    queue.clearFailed()
+    assert.equal(byName('bad2.jpg'), undefined)
+    assert.deepEqual(
+      [...queue.uploadingFiles.value.values()]
+        .map((entry: UploadingFile) => entry.fileName)
+        .sort(),
+      ['bad.jpg', 'block.jpg', 'skip.jpg'],
+    )
+  } finally {
+    scope.stop()
+  }
+})
+
+test('retryFailed skips skipped, blocked, runner-less and non-retryable failures', async () => {
+  const scope = effectScope()
+  const { useUploadQueue } = loadUploadCode(
+    'packages/console/app/composables/useUploadQueue.ts',
+  )
+  const queue = scope.run(() => useUploadQueue())!
+  const attempts = new Map<string, number>()
+  try {
+    await queue.enqueue(
+      ['retry.jpg', 'job.jpg', 'skip.jpg', 'block.jpg'].map(
+        (name) => new File(['x'], name),
+      ),
+      async (entry: UploadingFile) => {
+        const attempt = (attempts.get(entry.fileName) ?? 0) + 1
+        attempts.set(entry.fileName, attempt)
+        if (entry.fileName === 'skip.jpg')
+          entry.status = UploadQueueStatus.Skipped
+        else if (entry.fileName === 'block.jpg')
+          entry.status = UploadQueueStatus.Blocked
+        else if (attempt > 1) entry.status = UploadQueueStatus.Completed
+        else throw new Error('network down')
+      },
+    )
+    const byName = (name: string) =>
+      [...queue.uploadingFiles.value.values()].find(
+        (entry: UploadingFile) => entry.fileName === name,
+      )!
+    // A published file whose processing job failed: queue retry would
+    // upload a duplicate, so it is marked non-retryable.
+    byName('job.jpg').retryable = false
+    // An entry reconstructed from a server job has no runner at all.
+    queue.uploadingFiles.value.set('orphan', {
+      fileId: 'orphan',
+      fileName: 'orphan.jpg',
+      file: new File([], 'orphan.jpg'),
+      status: UploadQueueStatus.Error,
+      canAbort: false,
+    })
+
+    assert.equal(queue.retry(byName('job.jpg').fileId), false)
+    assert.equal(queue.retryFailed(), 1)
+    await tick()
+    await tick()
+    assert.equal(byName('retry.jpg').status, 'completed')
+    assert.equal(attempts.get('retry.jpg'), 2)
+    assert.equal(attempts.get('job.jpg'), 1)
+    assert.equal(byName('job.jpg').status, 'error')
+    assert.equal(byName('skip.jpg').status, 'skipped')
+    assert.equal(byName('block.jpg').status, 'blocked')
+    assert.equal(byName('orphan.jpg').status, 'error')
+  } finally {
+    scope.stop()
+  }
+})
+
+test('Cloud processing failure retries via the job, transport failure via the queue', async () => {
+  const xhr = xhrFixture()
+  const runtime = createCloudUploadHarness({
+    ...xhr,
+    formatBytes: String,
+    $fetch: async (path: string) =>
+      path.endsWith('/plan')
+        ? { state: 'pending', mode: 'single', url: 'storage' }
+        : {},
+  })
+  try {
+    await runtime.uploads.enqueue(
+      context,
+      [new File(['x'], 'one.jpg')],
+      'storage',
+      [],
+    )
+    const entry = [...runtime.uploads.uploadingFiles.value.values()][0]
+    assert.equal(entry.status, 'processing')
+    assert.equal(entry.retryable, true)
+    const jobId = [...runtime.uploads.tracked.values()][0].jobId
+    runtime.uploads.trackJobs(context, [
+      {
+        id: jobId,
+        photo_id: 'photo',
+        file_name: 'one.jpg',
+        state: 'failed',
+        attempts: 1,
+        error_code: 'processing_failed',
+      },
+    ])
+    assert.equal(entry.status, 'error')
+    assert.equal(entry.retryable, false)
+    const requests = xhr.requests.length
+    assert.equal(runtime.uploads.retry(entry.fileId), false)
+    assert.equal(runtime.uploads.retryFailed(), 0)
+    await tick()
+    assert.equal(xhr.requests.length, requests)
+    assert.equal(entry.status, 'error')
+  } finally {
+    runtime.dispose()
+  }
+
+  // A transport-stage failure never published the file, so queue retry
+  // (reusing the reservation) must stay available.
+  const flaky = xhrFixture()
+  let reservations = 0
+  const retryRuntime = createCloudUploadHarness({
+    ...flaky,
+    formatBytes: String,
+    $fetch: async (path: string) => {
+      if (path.endsWith('/uploads') && ++reservations === 1)
+        throw new Error('offline')
+      return path.endsWith('/plan')
+        ? { state: 'pending', mode: 'single', url: 'storage' }
+        : {}
+    },
+  })
+  try {
+    await retryRuntime.uploads.enqueue(
+      context,
+      [new File(['x'], 'two.jpg')],
+      'storage',
+      [],
+    )
+    const entry = [...retryRuntime.uploads.uploadingFiles.value.values()][0]
+    assert.equal(entry.status, 'error')
+    assert.equal(entry.retryable, true)
+    assert.equal(retryRuntime.uploads.retryFailed(), 1)
+    await retryRuntime.flush()
+    await tick()
+    assert.equal(entry.status, 'processing')
+  } finally {
+    retryRuntime.dispose()
+  }
+})
+
+test('task status polling ignores results for a previous task after retry', () => {
+  // photos.vue is a page component with no unit harness; pin the stale
+  // callback guard at source level (both the result and error paths).
+  const source = readFileSync(
+    'packages/console/app/pages/dashboard/photos.vue',
+    'utf8',
+  )
+  const poller = source.slice(source.indexOf('const startTaskStatusCheck'))
+  assert.match(poller, /if \(uploadingFile\.taskId !== taskId\) \{/)
+  assert.match(poller, /uploadingFile && uploadingFile\.taskId === taskId/)
 })
 
 test('Self-hosted and edge use the same narrow multipart fallback policy', () => {

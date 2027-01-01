@@ -23,4 +23,16 @@ export interface UploadingFile {
   }
   canAbort?: boolean
   abortUpload?: () => void
+  /**
+   * Upload options captured at enqueue time so a manual retry replays the
+   * exact same request instead of whatever the form currently shows.
+   */
+  albumId?: number
+  eraseLocation?: boolean
+  /**
+   * True when the queue still holds the runner for this entry, so a failed
+   * entry can be retried in place. Entries reconstructed from server jobs
+   * have no runner and must use their own job-level retry instead.
+   */
+  retryable?: boolean
 }

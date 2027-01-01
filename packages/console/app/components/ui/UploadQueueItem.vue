@@ -17,6 +17,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   removeFile: [fileId: string]
+  retryFile: [fileId: string]
 }>()
 
 const fileIcon = computed(() => {
@@ -315,6 +316,27 @@ const generateParticleStyle = (index: number) => {
             @click="uploadingFile.abortUpload?.()"
           >
             {{ $t('dashboard.photos.uploadQueueItem.actions.abort') }}
+          </UButton>
+        </motion.div>
+
+        <!-- 重试按钮：仅失败且队列仍持有执行函数的条目 -->
+        <motion.div
+          v-if="
+            uploadingFile.status === UploadQueueStatus.Error &&
+            uploadingFile.retryable
+          "
+          :initial="{ opacity: 0, scale: 0.8 }"
+          :animate="{ opacity: 1, scale: 1 }"
+          :exit="{ opacity: 0, scale: 0.8 }"
+        >
+          <UButton
+            size="xs"
+            color="primary"
+            variant="soft"
+            icon="tabler:refresh"
+            @click="emit('retryFile', fileId)"
+          >
+            {{ $t('dashboard.photos.uploadQueueItem.actions.retry') }}
           </UButton>
         </motion.div>
 

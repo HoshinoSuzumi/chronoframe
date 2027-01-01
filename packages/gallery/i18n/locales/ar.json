@@ -875,7 +875,8 @@
         },
         "actions": {
           "abort": "إلغاء",
-          "clear": "مسح"
+          "clear": "مسح",
+          "retry": "إعادة المحاولة"
         },
         "progress": {
           "upload": "تقدم الرفع",
@@ -899,6 +900,8 @@
         },
         "actions": {
           "clearCompleted": "مسح المكتملة",
+          "clearFailed": "مسح الفاشلة",
+          "retryFailed": "إعادة محاولة القابلة لإعادة المحاولة",
           "clearAll": "مسح الكل",
           "goToQueue": "القائمة"
         }

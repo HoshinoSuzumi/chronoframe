@@ -873,7 +873,8 @@
         },
         "actions": {
           "abort": "Отменить",
-          "clear": "Удалить"
+          "clear": "Удалить",
+          "retry": "Повторить"
         },
         "progress": {
           "upload": "Ход загрузки",
@@ -897,6 +898,8 @@
         },
         "actions": {
           "clearCompleted": "Удалить завершённые",
+          "clearFailed": "Удалить неудачные",
+          "retryFailed": "Повторить доступные для повтора",
           "clearAll": "Удалить все",
           "goToQueue": "Очередь"
         }

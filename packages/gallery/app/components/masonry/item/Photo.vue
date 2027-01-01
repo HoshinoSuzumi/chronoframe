@@ -5,9 +5,17 @@ import { motion, useDomRef } from 'motion-v'
 interface Props {
   photo: Photo
   index: number
+  /**
+   * Keep the caption visible on touch devices, where the hover overlay can
+   * never appear. Opt-in for management lists (console) so editors can see
+   * title changes; the public gallery keeps the default photo-only look.
+   */
+  showMobileCaption?: boolean
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  showMobileCaption: false,
+})
 const emit = defineEmits<{
   'visibility-change': [
     { index: number; isVisible: boolean; date: string | Date },
@@ -572,9 +580,38 @@ onUnmounted(() => {
         :processing-state="processingState || null"
       />
 
-      <!-- Photo info overlay (bottom) -->
+      <!--
+        Compact caption for touch devices, only where the caller opts in
+        (console management list): there is no hover, so without this the
+        title would never be visible there on mobile. Pointer events stay
+        off so taps, long-press Live Photo playback and the console
+        selection/action buttons keep working.
+      -->
+      <div
+        v-if="
+          showMobileCaption && isMobile && photo.title && shouldShowInfoOverlay
+        "
+        class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-black/60 to-transparent px-2.5 pt-6 pb-2"
+      >
+        <p class="truncate text-sm font-medium text-white">
+          {{ photo.title }}
+        </p>
+        <p
+          v-if="photo.dateTaken || locationLabel(photo)"
+          class="truncate text-[11px] font-medium text-white/80"
+        >
+          <span v-if="photo.dateTaken">
+            {{ $dayjs(photo.dateTaken).format('YYYY-MM-DD') }}
+          </span>
+          <span v-if="locationLabel(photo)">
+            <span v-if="photo.dateTaken"> · </span>{{ locationLabel(photo) }}
+          </span>
+        </p>
+      </div>
+
+      <!-- Photo info overlay (bottom, desktop hover) -->
       <motion.div
-        v-show="shouldShowInfoOverlay"
+        v-show="shouldShowInfoOverlay && !isMobile"
         class="absolute bottom-0 left-0 right-0 bg-linear-to-t from-black/60 to-transparent p-3"
         :initial="{ y: '100%', opacity: 0 }"
         :animate="{
