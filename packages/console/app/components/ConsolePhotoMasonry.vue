@@ -37,7 +37,7 @@ function selectAll(value: boolean | 'indeterminate') {
       @update:model-value="selectAll"
     />
     <ClientOnly>
-      <MasonryWall
+      <BalancedMasonryWall
         :items="photos"
         :column-width="280"
         :gap="4"
@@ -82,7 +82,7 @@ function selectAll(value: boolean | 'indeterminate') {
             </UDropdownMenu>
           </div>
         </template>
-      </MasonryWall>
+      </BalancedMasonryWall>
       <template #fallback>
         <div
           role="status"
