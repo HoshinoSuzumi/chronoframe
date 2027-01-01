@@ -448,7 +448,9 @@ const scrollToPhoto = (photoIndex: number) => {
           :max-columns="maxColumns"
           :ssr-columns="2"
           :column-height-offsets="
-            isFixedHeader ? undefined : [embeddedHeaderOffset / columnWidth]
+            isFixedHeader
+              ? undefined
+              : [embeddedHeaderOffset / (headerColumnWidth || columnWidth)]
           "
           :key-mapper="
             (_item, _column, _row, index) =>

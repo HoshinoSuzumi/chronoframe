@@ -4,6 +4,7 @@ import {
   distributeMasonryColumns,
   masonryColumnCount,
   photoHeightUnits,
+  resolvePhotoAspectRatio,
 } from './masonryColumns.ts'
 
 const byAspectRatio = (aspectRatio: number) => photoHeightUnits({ aspectRatio })
@@ -93,6 +94,16 @@ test('handles empty lists, a single column and invalid counts', () => {
 test('falls back for missing or invalid dimensions', () => {
   assert.equal(photoHeightUnits({ aspectRatio: 4 / 3 }), 0.75)
   assert.equal(photoHeightUnits({ width: 4000, height: 3000 }), 0.75)
+  // Estimation and rendering share this resolver, including when the
+  // stored aspectRatio is null but dimensions are present.
+  assert.equal(
+    resolvePhotoAspectRatio({ aspectRatio: null, width: 4000, height: 3000 }),
+    4 / 3,
+  )
+  assert.equal(
+    photoHeightUnits({ aspectRatio: null, width: 4000, height: 3000 }),
+    0.75,
+  )
   assert.equal(photoHeightUnits({ aspectRatio: null }), 1 / 1.2)
   assert.equal(photoHeightUnits({ aspectRatio: 0 }), 1 / 1.2)
   assert.equal(photoHeightUnits({ width: 0, height: 0 }), 1 / 1.2)

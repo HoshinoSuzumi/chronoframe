@@ -25,17 +25,18 @@ export interface MasonryPhotoDimensions {
 }
 
 /**
- * Rendered height of a photo in units of the column width
- * (a square photo is 1, a 4:3 landscape photo is 0.75).
- * Mirrors the aspect-ratio fallback used by the photo item component.
+ * Width / height aspect ratio for a photo, shared by the masonry height
+ * estimator and the photo item renderer so both resolve missing or
+ * malformed dimensions the same way: stored aspectRatio first, then
+ * width / height, then a 1.2 fallback.
  */
-export function photoHeightUnits(photo: MasonryPhotoDimensions): number {
+export function resolvePhotoAspectRatio(photo: MasonryPhotoDimensions): number {
   if (
     photo.aspectRatio &&
     Number.isFinite(photo.aspectRatio) &&
     photo.aspectRatio > 0
   ) {
-    return 1 / photo.aspectRatio
+    return photo.aspectRatio
   }
   if (
     photo.width &&
@@ -45,10 +46,17 @@ export function photoHeightUnits(photo: MasonryPhotoDimensions): number {
     photo.width > 0 &&
     photo.height > 0
   ) {
-    return photo.height / photo.width
+    return photo.width / photo.height
   }
-  // Same fallback aspect ratio (1.2) as the photo item component.
-  return 1 / 1.2
+  return 1.2
+}
+
+/**
+ * Rendered height of a photo in units of the column width
+ * (a square photo is 1, a 4:3 landscape photo is 0.75).
+ */
+export function photoHeightUnits(photo: MasonryPhotoDimensions): number {
+  return 1 / resolvePhotoAspectRatio(photo)
 }
 
 export interface MasonryDistribution<T> {
