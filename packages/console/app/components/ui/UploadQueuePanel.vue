@@ -20,7 +20,10 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   removeFile: [fileId: string]
+  retryFile: [fileId: string]
+  retryFailed: []
   clearCompleted: []
+  clearFailed: []
   clearAll: []
   toggle: []
   goToQueue: []
@@ -46,6 +49,12 @@ const stats = computed(() => {
     pending: files.filter((f) => isQueuedUploadStatus(f.status)).length,
   }
 })
+
+const hasRetryableFailed = computed(() =>
+  Array.from(props.uploadingFiles.values()).some(
+    (f) => f.status === UploadQueueStatus.Error && f.retryable,
+  ),
+)
 
 // 计算整体进度
 const overallProgress = computed(() => {
@@ -99,9 +108,14 @@ const toggleCollapsed = () => {
   emit('toggle')
 }
 
-// 清除已完成的文件
+// 清除已完成的文件（不含失败项）
 const clearCompletedFiles = () => {
   emit('clearCompleted')
+}
+
+// 清除失败的文件
+const clearFailedFiles = () => {
+  emit('clearFailed')
 }
 
 // 清除所有文件
@@ -274,6 +288,7 @@ const clearAllFiles = () => {
                 :uploading-file="uploadingFile"
                 :file-id="fileId"
                 @remove-file="emit('removeFile', $event)"
+                @retry-file="emit('retryFile', $event)"
               >
                 <template #details>
                   <slot
@@ -310,7 +325,20 @@ const clearAllFiles = () => {
           style="transform-origin: bottom"
           class="p-3 border-t border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800/50"
         >
-          <div class="flex items-stretch gap-1.5">
+          <div class="flex flex-wrap items-stretch gap-1.5">
+            <UButton
+              v-if="hasRetryableFailed"
+              size="xs"
+              variant="soft"
+              color="primary"
+              icon="tabler:refresh"
+              block
+              class="flex-1 min-w-28 py-2"
+              @click="emit('retryFailed')"
+            >
+              {{ $t('dashboard.photos.uploadQueuePanel.actions.retryFailed') }}
+            </UButton>
+
             <UButton
               v-if="stats.completed > 0"
               size="xs"
@@ -318,7 +346,7 @@ const clearAllFiles = () => {
               color="neutral"
               icon="tabler:clear-all"
               block
-              class="flex-1 min-w-0 py-2"
+              class="flex-1 min-w-28 py-2"
               @click="clearCompletedFiles"
             >
               {{
@@ -327,12 +355,25 @@ const clearAllFiles = () => {
             </UButton>
 
             <UButton
+              v-if="stats.error > 0"
+              size="xs"
+              variant="soft"
+              color="neutral"
+              icon="tabler:clear-all"
+              block
+              class="flex-1 min-w-28 py-2"
+              @click="clearFailedFiles"
+            >
+              {{ $t('dashboard.photos.uploadQueuePanel.actions.clearFailed') }}
+            </UButton>
+
+            <UButton
               size="xs"
               variant="soft"
               color="error"
               icon="tabler:trash"
               block
-              class="flex-1 min-w-0 py-2"
+              class="flex-1 min-w-28 py-2"
               @click="clearAllFiles"
             >
               {{ $t('dashboard.photos.uploadQueuePanel.actions.clearAll') }}
@@ -345,7 +386,7 @@ const clearAllFiles = () => {
               color="info"
               icon="tabler:list-check"
               block
-              class="flex-1 min-w-0 py-2"
+              class="flex-1 min-w-28 py-2"
               @click="emit('goToQueue')"
             >
               {{ $t('dashboard.photos.uploadQueuePanel.actions.goToQueue') }}

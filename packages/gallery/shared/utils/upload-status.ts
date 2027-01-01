@@ -47,8 +47,14 @@ const QUEUED_UPLOAD_STATUSES = new Set<UploadQueueStatus>([
   UploadQueueStatus.Preparing,
 ])
 
+// "Clear completed" must only ever remove completed entries. Failed entries
+// stay visible until the user retries or explicitly clears them, and
+// skipped/blocked entries are only removed one by one or via "clear all".
 const CLEARABLE_UPLOAD_STATUSES = new Set<UploadQueueStatus>([
   UploadQueueStatus.Completed,
+])
+
+const FAILED_UPLOAD_STATUSES = new Set<UploadQueueStatus>([
   UploadQueueStatus.Error,
 ])
 
@@ -64,6 +70,7 @@ const ACTIVE_UPLOAD_STATUSES = new Set<UploadQueueStatus>([
 
 const DISMISSIBLE_UPLOAD_STATUSES = new Set<UploadQueueStatus>([
   ...CLEARABLE_UPLOAD_STATUSES,
+  ...FAILED_UPLOAD_STATUSES,
   ...SKIPPED_OR_BLOCKED_UPLOAD_STATUSES,
 ])
 
@@ -90,6 +97,10 @@ export function isDismissibleUploadStatus(status: UploadQueueStatus): boolean {
 
 export function isClearableUploadStatus(status: UploadQueueStatus): boolean {
   return CLEARABLE_UPLOAD_STATUSES.has(status)
+}
+
+export function isFailedUploadStatus(status: UploadQueueStatus): boolean {
+  return FAILED_UPLOAD_STATUSES.has(status)
 }
 
 export function isSkippedOrBlockedUploadStatus(

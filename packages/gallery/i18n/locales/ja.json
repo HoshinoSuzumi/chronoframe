@@ -795,7 +795,8 @@
         },
         "actions": {
           "abort": "中止",
-          "clear": "クリア"
+          "clear": "クリア",
+          "retry": "再試行"
         },
         "progress": {
           "upload": "アップロード進捗",
@@ -819,6 +820,8 @@
         },
         "actions": {
           "clearCompleted": "完了済みを削除",
+          "clearFailed": "失敗をクリア",
+          "retryFailed": "失敗をすべて再試行",
           "clearAll": "すべて削除",
           "goToQueue": "キュー"
         }

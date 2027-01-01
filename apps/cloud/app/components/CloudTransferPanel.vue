@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import { useCloudUploads } from '../composables/useCloudUploads'
 const uploads = useCloudUploads()
-const { uploadingFiles, remove, clearCompleted, clearAll, tracked, busy } =
-  uploads
+const {
+  uploadingFiles,
+  remove,
+  retry,
+  retryFailed,
+  clearCompleted,
+  clearFailed,
+  clearAll,
+  tracked,
+  busy,
+} = uploads
 const { t } = useI18n()
 async function jobAction(fileId: string, operation: 'retry' | 'delete') {
   const item = tracked.get(fileId)
@@ -52,7 +61,10 @@ async function jobAction(fileId: string, operation: 'retry' | 'delete') {
         :uploading-files="uploadingFiles"
         :show-queue-link="false"
         @remove-file="remove"
+        @retry-file="retry"
+        @retry-failed="retryFailed"
         @clear-completed="clearCompleted"
+        @clear-failed="clearFailed"
         @clear-all="clearAll"
       >
         <template #file-details="{ fileId }">

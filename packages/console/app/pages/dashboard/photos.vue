@@ -21,6 +21,7 @@ import {
   UploadTransportStatus,
   isAbortableUploadStatus,
   isClearableUploadStatus,
+  isFailedUploadStatus,
   isInFlightTransportStatus,
 } from '@chronoframe/gallery/shared/utils/upload-status'
 import { h, resolveComponent } from 'vue'
@@ -285,10 +286,15 @@ const uploadImage = async (
     }
     uploadingFiles.value.set(fileId, uploadingFile)
   } else {
-    // 更新现有条目的状态和回调
+    // 更新现有条目的状态和回调（手动重试时清掉上一轮的错误与进度）
     uploadingFile.status = UploadQueueStatus.Preparing
     uploadingFile.canAbort = false
     uploadingFile.warning = undefined
+    uploadingFile.error = undefined
+    uploadingFile.progress = 0
+    uploadingFile.uploadProgress = undefined
+    uploadingFile.taskId = undefined
+    uploadingFile.stage = null
     uploadingFiles.value = new Map(uploadingFiles.value)
   }
 
@@ -890,6 +896,15 @@ const startTaskStatusCheck = (taskId: number, fileId: string) => {
         return
       }
 
+      // A slow poll can resolve after the entry was retried; its result
+      // belongs to the previous task and must not overwrite the new attempt
+      // (retry resets taskId, and a new submission assigns a fresh one).
+      if (uploadingFile.taskId !== taskId) {
+        clearInterval(intervalId)
+        statusIntervals.value.delete(taskId)
+        return
+      }
+
       // 更新任务状态
       uploadingFile.stage =
         response.status === 'in-stages' ? response.statusStage : null
@@ -943,7 +958,9 @@ const startTaskStatusCheck = (taskId: number, fileId: string) => {
       statusIntervals.value.delete(taskId)
 
       const uploadingFile = uploadingFiles.value.get(fileId)
-      if (uploadingFile) {
+      // Same stale-callback guard as the success path: a failed poll for a
+      // previous task must not fail the retry now in flight.
+      if (uploadingFile && uploadingFile.taskId === taskId) {
         uploadingFile.status = UploadQueueStatus.Error
         uploadingFile.error = $t(
           'dashboard.photos.messages.taskStatusCheckFailed',
@@ -973,30 +990,31 @@ const removeUploadingFile = (fileId: string) => {
   uploadQueue.remove(fileId)
 }
 
-// 批量清除已完成和错误的任务
-const clearCompletedTasks = () => {
+const clearTaskStatusInterval = (taskId?: number) => {
+  if (!taskId) return
+  const intervalId = statusIntervals.value.get(taskId)
+  if (intervalId) {
+    clearInterval(intervalId)
+    statusIntervals.value.delete(taskId)
+  }
+}
+
+// 按状态批量清除任务；已完成与失败分开清，互不误伤
+const clearUploadTasks = (
+  shouldClear: (status: UploadQueueStatus) => boolean,
+) => {
   const toRemove: string[] = []
 
   for (const [fileId, uploadingFile] of uploadingFiles.value) {
-    if (isClearableUploadStatus(uploadingFile.status)) {
+    if (shouldClear(uploadingFile.status)) {
       toRemove.push(fileId)
-
-      // 清理可能存在的定时器
-      if (uploadingFile.taskId) {
-        const intervalId = statusIntervals.value.get(uploadingFile.taskId)
-        if (intervalId) {
-          clearInterval(intervalId)
-          statusIntervals.value.delete(uploadingFile.taskId)
-        }
-      }
+      clearTaskStatusInterval(uploadingFile.taskId)
     }
   }
 
   toRemove.forEach((fileId) => {
-    uploadingFiles.value.delete(fileId)
+    uploadQueue.remove(fileId)
   })
-
-  uploadingFiles.value = new Map(uploadingFiles.value)
 
   if (toRemove.length > 0) {
     toast.add({
@@ -1009,9 +1027,32 @@ const clearCompletedTasks = () => {
   }
 }
 
-// 清除已完成的上传
+// 清除已完成的上传（不含失败项）
 const clearCompletedUploads = () => {
-  clearCompletedTasks()
+  clearUploadTasks(isClearableUploadStatus)
+}
+
+// 清除失败的上传
+const clearFailedUploads = () => {
+  clearUploadTasks(isFailedUploadStatus)
+}
+
+// 手动重试单个失败项：复用原条目与入队时保存的相册/抹除位置参数
+const retryUploadingFile = (fileId: string) => {
+  const uploadingFile = uploadingFiles.value.get(fileId)
+  if (!uploadingFile || !isFailedUploadStatus(uploadingFile.status)) return
+  clearTaskStatusInterval(uploadingFile.taskId)
+  uploadQueue.retry(fileId)
+}
+
+// 重试全部失败项
+const retryFailedUploads = () => {
+  for (const [fileId, uploadingFile] of uploadingFiles.value) {
+    if (isFailedUploadStatus(uploadingFile.status)) {
+      clearTaskStatusInterval(uploadingFile.taskId)
+      uploadQueue.retry(fileId)
+    }
+  }
 }
 
 // 清除所有上传
@@ -1211,9 +1252,21 @@ const handleUpload = async () => {
     })
   }
 
-  const pending = uploadQueue.enqueue(validFiles, (entry, signal) =>
-    uploadImage(entry.file, entry.fileId, eraseLocation, albumId, signal),
-  )
+  const pending = uploadQueue.enqueue(validFiles, (entry, signal) => {
+    // Capture the options on the entry at first run so a manual retry
+    // replays them even if the upload form has changed since.
+    if (entry.eraseLocation === undefined) {
+      entry.albumId = albumId
+      entry.eraseLocation = eraseLocation
+    }
+    return uploadImage(
+      entry.file,
+      entry.fileId,
+      entry.eraseLocation,
+      entry.albumId,
+      signal,
+    )
+  })
   selectedFiles.value = []
   isUploadSlideoverOpen.value = false
   await pending
@@ -2041,7 +2094,10 @@ onUnmounted(() => {
         <UploadQueuePanel
           :uploading-files="uploadingFiles"
           @remove-file="removeUploadingFile"
+          @retry-file="retryUploadingFile"
+          @retry-failed="retryFailedUploads"
           @clear-completed="clearCompletedUploads"
+          @clear-failed="clearFailedUploads"
           @clear-all="clearAllUploads"
           @go-to-queue="$router.push('/dashboard/queue')"
           class="shrink-0"

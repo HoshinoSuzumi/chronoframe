@@ -873,7 +873,8 @@
         },
         "actions": {
           "abort": "Abort",
-          "clear": "Clear"
+          "clear": "Clear",
+          "retry": "Retry"
         },
         "progress": {
           "upload": "Upload Progress",
@@ -897,6 +898,8 @@
         },
         "actions": {
           "clearCompleted": "Clear Completed",
+          "clearFailed": "Clear Failed",
+          "retryFailed": "Retry Failed",
           "clearAll": "Clear All",
           "goToQueue": "Queue"
         }
