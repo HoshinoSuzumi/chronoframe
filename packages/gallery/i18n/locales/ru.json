@@ -899,7 +899,7 @@
         "actions": {
           "clearCompleted": "Удалить завершённые",
           "clearFailed": "Удалить неудачные",
-          "retryFailed": "Повторить неудачные",
+          "retryFailed": "Повторить доступные для повтора",
           "clearAll": "Удалить все",
           "goToQueue": "Очередь"
         }

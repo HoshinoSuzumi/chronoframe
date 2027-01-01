@@ -895,7 +895,7 @@
         "actions": {
           "clearCompleted": "清除已完成",
           "clearFailed": "清除失败",
-          "retryFailed": "重试全部失败",
+          "retryFailed": "重试可重试的失败",
           "clearAll": "清除全部",
           "goToQueue": "队列"
         }

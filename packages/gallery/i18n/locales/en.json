@@ -899,7 +899,7 @@
         "actions": {
           "clearCompleted": "Clear Completed",
           "clearFailed": "Clear Failed",
-          "retryFailed": "Retry Failed",
+          "retryFailed": "Retry Eligible Failures",
           "clearAll": "Clear All",
           "goToQueue": "Queue"
         }

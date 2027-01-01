@@ -15,6 +15,7 @@ import {
   isDismissibleUploadStatus,
   isFailedUploadStatus,
 } from '../packages/gallery/shared/utils/upload-status.ts'
+import type { UploadingFile } from '../packages/gallery/shared/types/uploading-file.ts'
 
 test('JPEG XL upload resolves missing and generic MIME types by filename', () => {
   assert.equal(resolveUploadContentType('photo.JXL'), 'image/jxl')
@@ -547,7 +548,7 @@ test('queue clears completed and failed separately and retries failures in place
       ['ok.jpg', 'bad.jpg', 'bad2.jpg', 'skip.jpg', 'block.jpg'].map(
         (name) => new File(['x'], name),
       ),
-      async (entry: any) => {
+      async (entry: UploadingFile) => {
         // Mirror the dashboard wrapper: capture options on first run, replay
         // the stored values on retry.
         if (entry.eraseLocation === undefined) {
@@ -570,8 +571,8 @@ test('queue clears completed and failed separately and retries failures in place
     )
     const byName = (name: string) =>
       [...queue.uploadingFiles.value.values()].find(
-        (entry: any) => entry.fileName === name,
-      )
+        (entry: UploadingFile) => entry.fileName === name,
+      )!
     assert.equal(byName('bad.jpg').status, 'error')
     assert.equal(byName('bad.jpg').retryable, true)
 
@@ -606,7 +607,7 @@ test('queue clears completed and failed separately and retries failures in place
     assert.equal(byName('bad2.jpg'), undefined)
     assert.deepEqual(
       [...queue.uploadingFiles.value.values()]
-        .map((entry: any) => entry.fileName)
+        .map((entry: UploadingFile) => entry.fileName)
         .sort(),
       ['bad.jpg', 'block.jpg', 'skip.jpg'],
     )
@@ -627,7 +628,7 @@ test('retryFailed skips skipped, blocked, runner-less and non-retryable failures
       ['retry.jpg', 'job.jpg', 'skip.jpg', 'block.jpg'].map(
         (name) => new File(['x'], name),
       ),
-      async (entry: any) => {
+      async (entry: UploadingFile) => {
         const attempt = (attempts.get(entry.fileName) ?? 0) + 1
         attempts.set(entry.fileName, attempt)
         if (entry.fileName === 'skip.jpg')
@@ -640,8 +641,8 @@ test('retryFailed skips skipped, blocked, runner-less and non-retryable failures
     )
     const byName = (name: string) =>
       [...queue.uploadingFiles.value.values()].find(
-        (entry: any) => entry.fileName === name,
-      )
+        (entry: UploadingFile) => entry.fileName === name,
+      )!
     // A published file whose processing job failed: queue retry would
     // upload a duplicate, so it is marked non-retryable.
     byName('job.jpg').retryable = false

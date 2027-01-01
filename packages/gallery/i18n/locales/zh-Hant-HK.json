@@ -817,7 +817,7 @@
         "actions": {
           "clearCompleted": "清除已完成",
           "clearFailed": "清除失敗",
-          "retryFailed": "重試全部失敗",
+          "retryFailed": "重試可重試的失敗",
           "clearAll": "清除全部",
           "goToQueue": "佇列"
         }

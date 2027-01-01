@@ -821,7 +821,7 @@
         "actions": {
           "clearCompleted": "完了済みを削除",
           "clearFailed": "失敗をクリア",
-          "retryFailed": "失敗をすべて再試行",
+          "retryFailed": "再試行可能な失敗を再試行",
           "clearAll": "すべて削除",
           "goToQueue": "キュー"
         }

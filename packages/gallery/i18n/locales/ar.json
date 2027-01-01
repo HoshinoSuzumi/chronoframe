@@ -901,7 +901,7 @@
         "actions": {
           "clearCompleted": "مسح المكتملة",
           "clearFailed": "مسح الفاشلة",
-          "retryFailed": "إعادة محاولة الفاشلة",
+          "retryFailed": "إعادة محاولة القابلة لإعادة المحاولة",
           "clearAll": "مسح الكل",
           "goToQueue": "القائمة"
         }
