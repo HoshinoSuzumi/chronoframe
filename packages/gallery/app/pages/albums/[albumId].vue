@@ -148,7 +148,7 @@ const dateRangeText = computed(() => {
   }
 })
 
-// 用于 MasonryWall 的照片数据
+// 用于瀑布流的照片数据
 const masonryItems = computed(() => {
   return (
     albumData.value?.photos?.map((photo: any, index: number) => ({
@@ -510,7 +510,7 @@ useHead({
           </div>
 
           <ClientOnly v-else>
-            <MasonryWall
+            <BalancedMasonryWall
               :items="masonryItems"
               :column-width="columnWidth"
               :gap="MASONRY_GAP"
@@ -533,7 +533,7 @@ useHead({
                   @open-viewer="handleOpenViewer($event)"
                 />
               </template>
-            </MasonryWall>
+            </BalancedMasonryWall>
             <template #fallback>
               <div
                 role="status"

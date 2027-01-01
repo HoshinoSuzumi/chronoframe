@@ -439,7 +439,7 @@ const scrollToPhoto = (photoIndex: number) => {
         </div>
 
         <!-- Masonry Wall -->
-        <MasonryWall
+        <BalancedMasonryWall
           :class="{ 'masonry-wall-with-header': !isFixedHeader }"
           :items="masonryItems"
           :column-width="columnWidth"
@@ -447,6 +447,11 @@ const scrollToPhoto = (photoIndex: number) => {
           :min-columns="minColumns"
           :max-columns="maxColumns"
           :ssr-columns="2"
+          :column-height-offsets="
+            isFixedHeader
+              ? undefined
+              : [embeddedHeaderOffset / (headerColumnWidth || columnWidth)]
+          "
           :key-mapper="
             (_item, _column, _row, index) =>
               masonryItems[index]?.originalIndex ?? index
@@ -465,7 +470,7 @@ const scrollToPhoto = (photoIndex: number) => {
               @open-viewer="handleOpenViewer($event)"
             />
           </template>
-        </MasonryWall>
+        </BalancedMasonryWall>
       </div>
     </div>
 
