@@ -6,7 +6,13 @@ import { resolveLocalMediaPath } from '../../utils/local-media'
 import { eq } from 'drizzle-orm'
 import { tables, useDB } from '../../utils/db'
 import sharp from 'sharp'
+import { createHash } from 'node:crypto'
 import { assertPhotoAccess } from '../../utils/album-access'
+import {
+  mediaNotModified,
+  publicMediaCacheControl,
+  RESTRICTED_MEDIA_CACHE_CONTROL,
+} from '../../utils/media-cache'
 
 export default eventHandler(async (event) => {
   let { storageProvider } = useStorageProvider(event)
@@ -40,8 +46,9 @@ export default eventHandler(async (event) => {
     : isAppPath
       ? url.replace(/^\/(?:storage|image)\//, '')
       : url
-  const restricted = await assertPhotoAccess(event, accessKey, !isAppPath)
-  if (restricted) setHeader(event, 'Cache-Control', 'private, no-store')
+  let restricted = await assertPhotoAccess(event, accessKey, !isAppPath)
+  if (restricted)
+    setHeader(event, 'Cache-Control', RESTRICTED_MEDIA_CACHE_CONTROL)
 
   if (protectedPhotoMatch) {
     const row = useDB()
@@ -77,14 +84,19 @@ export default eventHandler(async (event) => {
       target.replace(/^\/(?:storage|image)\//, ''),
     )
     const targetRestricted = await assertPhotoAccess(event, localKey)
-    if (targetRestricted) setHeader(event, 'Cache-Control', 'private, no-store')
+    if (targetRestricted) {
+      restricted = true
+      setHeader(event, 'Cache-Control', RESTRICTED_MEDIA_CACHE_CONTROL)
+    }
     photo = await readFile(
       await resolveLocalMediaPath(storageProvider.config, localKey),
     )
   } else if (isAppPath) {
     const key = decodeURIComponent(url.replace(/^\/(?:storage|image)\//, ''))
-    if (await assertPhotoAccess(event, key))
-      setHeader(event, 'Cache-Control', 'private, no-store')
+    if (await assertPhotoAccess(event, key)) {
+      restricted = true
+      setHeader(event, 'Cache-Control', RESTRICTED_MEDIA_CACHE_CONTROL)
+    }
     const buffer = await storageProvider.get(key)
     if (!buffer)
       throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
@@ -97,5 +109,26 @@ export default eventHandler(async (event) => {
   }
 
   const sharpInst = sharp(photo).rotate()
-  return await sharpInst.jpeg({ quality: 85 }).toBuffer()
+  const body = await sharpInst.jpeg({ quality: 85 }).toBuffer()
+  setHeader(event, 'Content-Type', 'image/jpeg')
+  // Only a known public photo may be shared-cached; other paths can be
+  // admin-only lookups whose result must not leak into a shared cache.
+  if (protectedPhotoMatch && !restricted) {
+    const etag = `"${createHash('sha256').update(body).digest('hex')}"`
+    setHeader(event, 'ETag', etag)
+    setHeader(event, 'Cache-Control', publicMediaCacheControl('thumbnail'))
+    // Same session-cookie strip as the image proxy: a Set-Cookie on this
+    // public response would make shared caches bypass it.
+    removeResponseHeader(event, 'set-cookie')
+    if (
+      mediaNotModified(
+        { ifNoneMatch: getHeader(event, 'if-none-match') },
+        { etag },
+      )
+    ) {
+      event.node.res.statusCode = 304
+      return null
+    }
+  }
+  return body
 })

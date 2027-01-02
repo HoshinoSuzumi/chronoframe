@@ -9,6 +9,12 @@ import { requireAdminSession } from '../../utils/require-admin'
 import { eq } from 'drizzle-orm'
 import { Readable } from 'node:stream'
 import { assertPhotoAccess } from '../../utils/album-access'
+import {
+  mediaNotModified,
+  publicMediaCacheControl,
+  RESTRICTED_MEDIA_CACHE_CONTROL,
+  type PublicMediaKind,
+} from '../../utils/media-cache'
 import { tables, useDB } from '../../utils/db'
 
 export default eventHandler(async (event) => {
@@ -97,6 +103,12 @@ export default eventHandler(async (event) => {
     }
 
     const absoluteTarget = new URL(targetUrl, getRequestURL(event)).toString()
+    // The app decides cacheability from album visibility; the upstream
+    // storage's own Cache-Control (often private) is not forwarded.
+    const cacheControl = restricted
+      ? RESTRICTED_MEDIA_CACHE_CONTROL
+      : publicMediaCacheControl(kind as PublicMediaKind)
+    const range = getHeader(event, 'range')
     const cookie = getHeader(event, 'cookie')
     const headers: Record<string, string> = {}
     if (cookie && targetUrl.startsWith('/')) headers.cookie = cookie
@@ -104,12 +116,47 @@ export default eventHandler(async (event) => {
       const value = getHeader(event, name)
       if (value) headers[name] = value
     }
+    // Conditional requests only make sense for full-object responses;
+    // a Range request needs bytes, never a bare 304.
+    if (!range) {
+      for (const name of ['if-none-match', 'if-modified-since']) {
+        const value = getHeader(event, name)
+        if (value) headers[name] = value
+      }
+    }
     const response = await fetch(
       absoluteTarget,
       Object.keys(headers).length ? { headers } : undefined,
     )
-    if (!response.ok) {
+    if (!response.ok && response.status !== 304) {
       throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
+    }
+    // Only upstream validators may answer 304: a synthetic ETag cannot
+    // see a same-key replacement in storage, so it must not claim the
+    // object is unchanged. No upstream validator means a full response.
+    const etag = response.headers.get('etag')
+    const lastModified = response.headers.get('last-modified')
+    if (
+      !range &&
+      (response.status === 304 ||
+        mediaNotModified(
+          {
+            ifNoneMatch: getHeader(event, 'if-none-match'),
+            ifModifiedSince: getHeader(event, 'if-modified-since'),
+          },
+          { etag, lastModified },
+        ))
+    ) {
+      await response.body?.cancel().catch(() => {})
+      // The auth framework's request hook mints a session cookie even for
+      // cookieless requests; a Set-Cookie on a public response makes
+      // shared caches bypass it (or replay an anonymous session).
+      if (!restricted) removeResponseHeader(event, 'set-cookie')
+      event.node.res.statusCode = 304
+      setHeader(event, 'Cache-Control', cacheControl)
+      if (etag) setHeader(event, 'ETag', etag)
+      if (lastModified) setHeader(event, 'Last-Modified', lastModified)
+      return null
     }
     event.node.res.statusCode = response.status
     for (const name of [
@@ -120,12 +167,13 @@ export default eventHandler(async (event) => {
       'content-disposition',
       'etag',
       'last-modified',
-      ...(restricted ? [] : ['cache-control']),
     ]) {
       const value = response.headers.get(name)
       if (value) setHeader(event, name, value)
     }
-    if (restricted) setHeader(event, 'Cache-Control', 'private, no-store')
+    setHeader(event, 'Cache-Control', cacheControl)
+    if (!restricted) removeResponseHeader(event, 'set-cookie')
+    if (etag) setHeader(event, 'ETag', etag)
     if (!response.body) {
       throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
     }
