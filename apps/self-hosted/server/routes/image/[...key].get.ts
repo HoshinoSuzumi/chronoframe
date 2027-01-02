@@ -13,7 +13,6 @@ import {
   mediaNotModified,
   publicMediaCacheControl,
   RESTRICTED_MEDIA_CACHE_CONTROL,
-  syntheticMediaEtag,
   type PublicMediaKind,
 } from '../../utils/media-cache'
 import { tables, useDB } from '../../utils/db'
@@ -110,22 +109,6 @@ export default eventHandler(async (event) => {
       ? RESTRICTED_MEDIA_CACHE_CONTROL
       : publicMediaCacheControl(kind as PublicMediaKind)
     const range = getHeader(event, 'range')
-    const ifNoneMatch = getHeader(event, 'if-none-match')
-    // Some upstreams send no validators at all; a synthetic weak ETag
-    // lets revalidation answer 304 without touching the storage.
-    const fallbackEtag = syntheticMediaEtag([
-      photo.id,
-      kind,
-      targetUrl,
-      String(photo.sourceVersion),
-      String(photo.storageRevision),
-    ])
-    if (!range && mediaNotModified({ ifNoneMatch }, { etag: fallbackEtag })) {
-      event.node.res.statusCode = 304
-      setHeader(event, 'Cache-Control', cacheControl)
-      setHeader(event, 'ETag', fallbackEtag)
-      return null
-    }
     const cookie = getHeader(event, 'cookie')
     const headers: Record<string, string> = {}
     if (cookie && targetUrl.startsWith('/')) headers.cookie = cookie
@@ -148,7 +131,10 @@ export default eventHandler(async (event) => {
     if (!response.ok && response.status !== 304) {
       throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
     }
-    const etag = response.headers.get('etag') ?? fallbackEtag
+    // Only upstream validators may answer 304: a synthetic ETag cannot
+    // see a same-key replacement in storage, so it must not claim the
+    // object is unchanged. No upstream validator means a full response.
+    const etag = response.headers.get('etag')
     const lastModified = response.headers.get('last-modified')
     if (
       !range &&
@@ -164,7 +150,7 @@ export default eventHandler(async (event) => {
       await response.body?.cancel().catch(() => {})
       event.node.res.statusCode = 304
       setHeader(event, 'Cache-Control', cacheControl)
-      setHeader(event, 'ETag', etag)
+      if (etag) setHeader(event, 'ETag', etag)
       if (lastModified) setHeader(event, 'Last-Modified', lastModified)
       return null
     }
@@ -182,7 +168,7 @@ export default eventHandler(async (event) => {
       if (value) setHeader(event, name, value)
     }
     setHeader(event, 'Cache-Control', cacheControl)
-    setHeader(event, 'ETag', etag)
+    if (etag) setHeader(event, 'ETag', etag)
     if (!response.body) {
       throw createError({ statusCode: 404, statusMessage: 'Photo not found' })
     }

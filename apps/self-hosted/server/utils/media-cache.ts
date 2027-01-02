@@ -23,23 +23,25 @@ export function publicMediaCacheControl(kind: PublicMediaKind): string {
   return `public, max-age=86400, s-maxage=${sharedMaxAge}, stale-while-revalidate=86400`
 }
 
-import { createHash } from 'node:crypto'
-
-/**
- * Weak validator for upstreams that send neither ETag nor Last-Modified
- * (OpenList/Google Drive). Derived from the photo identity and the exact
- * stored object URL, so a metadata edit that publishes a new copy also
- * changes the validator.
- */
-export function syntheticMediaEtag(parts: readonly string[]): string {
-  const digest = createHash('sha256')
-    .update(parts.join('\0'))
-    .digest('base64url')
-    .slice(0, 22)
-  return `W/"${digest}"`
-}
-
 const normalizeEtag = (value: string) => value.trim().replace(/^W\//, '')
+
+/** Split an If-None-Match list on commas that are outside quoted ETags. */
+function splitEtagList(header: string): string[] {
+  const values: string[] = []
+  let current = ''
+  let inQuotes = false
+  for (const char of header) {
+    if (char === '"') inQuotes = !inQuotes
+    if (char === ',' && !inQuotes) {
+      values.push(current.trim())
+      current = ''
+    } else {
+      current += char
+    }
+  }
+  values.push(current.trim())
+  return values.filter(Boolean)
+}
 
 /**
  * Whether the client's validators still match the upstream object, so the
@@ -57,10 +59,12 @@ export function mediaNotModified(
   if (ifNoneMatch) {
     if (!validators.etag) return false
     const current = normalizeEtag(validators.etag)
-    return ifNoneMatch
-      .split(',')
-      .map((value) => value.trim())
-      .some((value) => value === '*' || normalizeEtag(value) === current)
+    // '*' is a wildcard only as the whole header value; a quoted ETag may
+    // itself contain commas (or a bare '*'), so split outside quotes only.
+    if (ifNoneMatch.trim() === '*') return true
+    return splitEtagList(ifNoneMatch).some(
+      (value) => normalizeEtag(value) === current,
+    )
   }
   if (ifModifiedSince && validators.lastModified) {
     const since = new Date(ifModifiedSince).getTime()

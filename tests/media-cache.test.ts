@@ -5,7 +5,6 @@ import {
   mediaNotModified,
   publicMediaCacheControl,
   RESTRICTED_MEDIA_CACHE_CONTROL,
-  syntheticMediaEtag,
 } from '../apps/self-hosted/server/utils/media-cache.ts'
 
 test('public remote media gets app-owned shared-cache policy per kind', () => {
@@ -38,6 +37,19 @@ test('conditional requests match etag and last-modified validators', () => {
     true,
   )
   assert.equal(mediaNotModified({ ifNoneMatch: '*' }, { etag: '"abc"' }), true)
+  // Commas inside quoted ETags are part of the tag, not list separators.
+  assert.equal(
+    mediaNotModified({ ifNoneMatch: '"a,b"' }, { etag: '"a,b"' }),
+    true,
+  )
+  assert.equal(
+    mediaNotModified({ ifNoneMatch: '"a,*,b"' }, { etag: '"abc"' }),
+    false,
+  )
+  assert.equal(
+    mediaNotModified({ ifNoneMatch: '"x", "a,b"' }, { etag: '"a,b"' }),
+    true,
+  )
   assert.equal(
     mediaNotModified({ ifNoneMatch: '"other"' }, { etag: '"abc"' }),
     false,
@@ -72,24 +84,6 @@ test('conditional requests match etag and last-modified validators', () => {
   assert.equal(mediaNotModified({}, { etag: '"abc"' }), false)
 })
 
-test('synthetic etag is stable per object and changes with the object', () => {
-  const a = syntheticMediaEtag(['photo1', 'thumbnail', 'https://x/a.webp'])
-  assert.equal(
-    a,
-    syntheticMediaEtag(['photo1', 'thumbnail', 'https://x/a.webp']),
-  )
-  assert.match(a, /^W\/"[A-Za-z0-9_-]+"$/)
-  assert.notEqual(
-    a,
-    syntheticMediaEtag(['photo1', 'thumbnail', 'https://x/b.webp']),
-  )
-  assert.notEqual(
-    a,
-    syntheticMediaEtag(['photo1', 'original', 'https://x/a.webp']),
-  )
-  assert.equal(mediaNotModified({ ifNoneMatch: a }, { etag: a }), true)
-})
-
 test('image proxy wires cache policy, 304 and range exclusion', async () => {
   const route = await readFile(
     new URL(
@@ -108,6 +102,9 @@ test('image proxy wires cache policy, 304 and range exclusion', async () => {
   // ...but only when the request is not a Range request.
   assert.match(route, /if \(!range\) \{/)
   assert.match(route, /!range &&\n\s+\(response\.status === 304/)
+  // No synthetic ETag: only upstream validators may answer 304.
+  assert.ok(!route.includes('syntheticMediaEtag'))
+  assert.ok(!route.includes('fallbackEtag'))
 })
 
 test('album access does not mint a session cookie for anonymous media', async () => {
