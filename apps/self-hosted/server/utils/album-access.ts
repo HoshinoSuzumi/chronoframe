@@ -120,8 +120,15 @@ function photoNotFound() {
 }
 
 export async function albumAccess(event: H3Event) {
-  const session = await getUserSession(event)
-  const admin = Boolean(session.user)
+  // getUserSession creates a fresh session (and Set-Cookie) when the
+  // request carries none. Media responses must not mint session cookies:
+  // a Set-Cookie makes shared caches bypass otherwise public photos.
+  // Without a session cookie there is no signed-in user to find anyway.
+  const hasSession =
+    Boolean(getCookie(event, 'nuxt-session')) ||
+    Boolean(getHeader(event, 'x-nuxt-session-session'))
+  const session = hasSession ? await getUserSession(event) : undefined
+  const admin = Boolean(session?.user)
   const grants = readGrants(event)
   const canAccess = (album: AlbumAccessTarget) =>
     canReadAlbum(album, admin, (target) =>
