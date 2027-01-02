@@ -121,3 +121,27 @@ test('album access does not mint a session cookie for anonymous media', async ()
     /hasSession \? await getUserSession\(event\) : undefined/,
   )
 })
+
+test('public media responses strip the framework session cookie', async () => {
+  const route = await readFile(
+    new URL(
+      '../apps/self-hosted/server/routes/image/[...key].get.ts',
+      import.meta.url,
+    ),
+    'utf8',
+  )
+  // Both the 304 path and the streamed 200/206 path, public only:
+  // restricted responses keep their cookies and stay no-store.
+  const strips = route.match(
+    /if \(!restricted\) removeResponseHeader\(event, 'set-cookie'\)/g,
+  )
+  assert.equal(strips?.length, 2)
+  const thumb = await readFile(
+    new URL(
+      '../apps/self-hosted/server/routes/thumb/[...thumbnailUrl].get.ts',
+      import.meta.url,
+    ),
+    'utf8',
+  )
+  assert.match(thumb, /removeResponseHeader\(event, 'set-cookie'\)/)
+})

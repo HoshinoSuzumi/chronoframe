@@ -148,6 +148,10 @@ export default eventHandler(async (event) => {
         ))
     ) {
       await response.body?.cancel().catch(() => {})
+      // The auth framework's request hook mints a session cookie even for
+      // cookieless requests; a Set-Cookie on a public response makes
+      // shared caches bypass it (or replay an anonymous session).
+      if (!restricted) removeResponseHeader(event, 'set-cookie')
       event.node.res.statusCode = 304
       setHeader(event, 'Cache-Control', cacheControl)
       if (etag) setHeader(event, 'ETag', etag)
@@ -168,6 +172,7 @@ export default eventHandler(async (event) => {
       if (value) setHeader(event, name, value)
     }
     setHeader(event, 'Cache-Control', cacheControl)
+    if (!restricted) removeResponseHeader(event, 'set-cookie')
     if (etag) setHeader(event, 'ETag', etag)
     if (!response.body) {
       throw createError({ statusCode: 404, statusMessage: 'Photo not found' })

@@ -117,6 +117,9 @@ export default eventHandler(async (event) => {
     const etag = `"${createHash('sha256').update(body).digest('hex')}"`
     setHeader(event, 'ETag', etag)
     setHeader(event, 'Cache-Control', publicMediaCacheControl('thumbnail'))
+    // Same session-cookie strip as the image proxy: a Set-Cookie on this
+    // public response would make shared caches bypass it.
+    removeResponseHeader(event, 'set-cookie')
     if (
       mediaNotModified(
         { ifNoneMatch: getHeader(event, 'if-none-match') },
