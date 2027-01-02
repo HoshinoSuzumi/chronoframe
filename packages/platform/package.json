@@ -17,7 +17,7 @@
     "@chronoframe/contracts": "workspace:*",
     "@chronoframe/core": "workspace:*",
     "@uniiem/identra": "^0.1.0",
-    "dodopayments": "2.59.0"
+    "dodopayments": "2.74.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3"
